@@ -24,7 +24,7 @@ go to GitHub Packages and images to Docker Hub.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
-publishing, Dockerfile or workflow yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
+publishing or workflow yet. The `Dockerfile` has not been built yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.
@@ -39,6 +39,9 @@ This has not been tested across machines or operating systems.
 
 Gradle needs a JDK on the host to start. It then compiles and tests with the exact Temurin version in `.java-version`.
 The Foojay plugin downloads a Temurin 25 if none is installed, and the build fails if that is not the exact version.
+
+The image is built from the jar delivered to the package registry, never from source. The pipeline downloads it, checks
+its digest and saves it as `rest-api.jar` before running `docker build`.
 
 After changing a dependency or plugin, update the pins and review what changed:
 
@@ -95,6 +98,10 @@ this table, follow the doc and fix the table.
 - **Verification checksums are not signatures.** They were recorded on first download, so they detect later changes but
   do not prove the first download was genuine. `-sources` and `-javadoc` jars are trusted without checks so that IDEs
   can download them.
+- **Keep the jar whole in the image.** The design relies on checking `/app/app.jar` against the Package published VC, so
+  do not extract it into layers. Read the file without running the image, because a malicious image could fake the
+  result. The hash does not cover other layers, the entrypoint or the environment.
+- **Keep the base image pinned by digest.** The Image built VC records it, and the tag alone can move.
 - **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and
   `EndpointTests` covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
 - **Role credentials name this repository.** Their scope is `project:github.com/chain-of-trust-lab/rest-api`. Renaming
