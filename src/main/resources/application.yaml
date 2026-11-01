@@ -1,6 +1,6 @@
 spring:
   application:
-    name: sbom-poc
+    name: rest-api
 
 management:
   endpoints:

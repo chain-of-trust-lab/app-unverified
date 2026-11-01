@@ -7,8 +7,10 @@ plugins {
 }
 
 group = "com.github.chain-of-trust-lab"
-version = "0.0.1-SNAPSHOT"
-description = "sbom-poc"
+version = "0.0.1-" + providers.exec {
+    commandLine("git", "rev-parse", "--short=12", "HEAD")
+}.standardOutput.asText.get().trim()
+description = "rest-api"
 
 java {
     toolchain {
@@ -38,4 +40,21 @@ kotlin {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+}
+
+tasks.jar {
+    enabled = false
+}
+
+tasks.cyclonedxDirectBom {
+    includeConfigs = listOf("runtimeClasspath")
+}
+
+// the serial number and timestamp would change the package digest on every build
+tasks.cyclonedxBom {
+    includeBomSerialNumber = false
+    doLast {
+        val sbom = jsonOutput.get().asFile
+        sbom.writeText(sbom.readText().replace(Regex("""\s*"timestamp"\s*:\s*"[^"]*",?"""), ""))
+    }
 }

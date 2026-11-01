@@ -13,20 +13,19 @@ Infrastructure: `../network`, with its own `AGENTS.md`
 Kotlin 2.3, Spring Boot 4.1 (Web MVC, Actuator), Java 25 toolchain, Gradle 9.8 wrapper, CycloneDX SBOM plugin. Packages
 go to GitHub Packages and images to Docker Hub.
 
-| Name | Value |
-|---|---|
-| Artifact group | `com.github.chain-of-trust-lab` |
-| Kotlin package | `com.github.chainoftrustlab.restapi` (Kotlin package names have no hyphens) |
-| Health check | `/actuator/health`, the only Actuator endpoint exposed |
+| Name           | Value                                                                              |
+|----------------|------------------------------------------------------------------------------------|
+| Artifact group | `com.github.chain-of-trust-lab`                                                    |
+| Artifact name  | `rest-api`                                                                         |
+| Version        | `0.0.1-<12-character commit SHA>`, read from Git, so builds need the `.git` folder |
+| Kotlin package | `com.github.chainoftrustlab.restapi` (Kotlin package names have no hyphens)        |
+| Health check   | `/actuator/health`, the only Actuator endpoint exposed                             |
 
 ## Current state
 
 The repository has the application skeleton and the health check, but no business endpoints, publishing, Dockerfile or
-workflows yet. Known gaps to fix before the pipeline relies on them:
-
-- The artifact name is still `sbom-poc`, from `rootProject.name`. Change it to `rest-api` before the first publish.
-- The jar is not reproducible, because the embedded SBOM has a random `serialNumber` and a `timestamp`.
-- The SBOM lists test dependencies that the jar does not ship.
+workflows yet. Two clean builds of one commit give the same jar digest on one machine. This has not been tested across
+machines or JDK builds.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.
 
@@ -46,17 +45,17 @@ it is missing.
 Workflows go in `.github/workflows`. Each step verifies, works, then attests. A step that issues a VC links it to the
 previous VC by hash and to its artifact by digest.
 
-| Stage (runner label) | Step | Verifies first | Issues |
-|---|---|---|---|
-| Outside the pipeline | Maintainer commits | | Source committed |
-| `test` | Test code | Source committed | Source tested |
-| `build` | Build code, build package | Source committed | Package built: commit SHA, workflow digest, SBOM digest, package digest |
-| `test` | Test package (dependency scan) | Package built, package digest | Package tested |
-| `deliver` | Deliver package | Package built, Package tested | Package published |
-| `build` | Build image from the delivered package | Package published, recomputed package digest | Image built |
-| `test` | Test image | Image built | Image tested |
-| `deliver` | Deliver image | Image built, Image tested | Image published |
-| `deploy` | Approve and deploy | Full chain, revocation, policy | Image approved (approvers), Image deployed (gate) |
+| Stage (runner label) | Step                                   | Verifies first                               | Issues                                                                  |
+|----------------------|----------------------------------------|----------------------------------------------|-------------------------------------------------------------------------|
+| Outside the pipeline | Maintainer commits                     |                                              | Source committed                                                        |
+| `test`               | Test code                              | Source committed                             | Source tested                                                           |
+| `build`              | Build code, build package              | Source committed                             | Package built: commit SHA, workflow digest, SBOM digest, package digest |
+| `test`               | Test package (dependency scan)         | Package built, package digest                | Package tested                                                          |
+| `deliver`            | Deliver package                        | Package built, Package tested                | Package published                                                       |
+| `build`              | Build image from the delivered package | Package published, recomputed package digest | Image built                                                             |
+| `test`               | Test image                             | Image built                                  | Image tested                                                            |
+| `deliver`            | Deliver image                          | Image built, Image tested                    | Image published                                                         |
+| `deploy`             | Approve and deploy                     | Full chain, revocation, policy               | Image approved (approvers), Image deployed (gate)                       |
 
 The doc is the source of truth for VC contents, credential types and the attack scenarios A1-A12. If they disagree with
 this table, follow the doc and fix the table.
@@ -76,7 +75,11 @@ this table, follow the doc and fix the table.
 
 - **Digests must be stable.** The design needs a reproducible build, so anything that changes the package between two
   builds of one commit breaks digest checks and the evaluation's false rejection rate. Compare the SHA-256 of two clean
-  builds after changing the build.
+  builds after changing the build. `build.gradle.kts` removes the SBOM's `serialNumber` and `timestamp` for this reason.
+- **The version does not show uncommitted changes.** A build with local changes gets the same version as its commit, so
+  only build published packages from a clean checkout.
+- **The SBOM is not an exact list of the jar's libraries.** It covers `runtimeClasspath`, so it includes Spring Boot
+  starters and `jackson-bom`, which the jar does not ship. The jar's `spring-boot-jarmode-tools` is not in the SBOM.
 - **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and no
   automated test covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
 - **Role credentials name this repository.** Their scope is `project:github.com/chain-of-trust-lab/rest-api`. Renaming
