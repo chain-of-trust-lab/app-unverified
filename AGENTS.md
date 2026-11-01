@@ -23,8 +23,8 @@ go to GitHub Packages and images to Docker Hub.
 
 ## Current state
 
-The repository has the application skeleton and the health check, but no business endpoints, publishing, Dockerfile or
-workflows yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
+The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
+publishing, Dockerfile or workflow yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.
@@ -95,8 +95,8 @@ this table, follow the doc and fix the table.
 - **Verification checksums are not signatures.** They were recorded on first download, so they detect later changes but
   do not prove the first download was genuine. `-sources` and `-javadoc` jars are trusted without checks so that IDEs
   can download them.
-- **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and no
-  automated test covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
+- **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and
+  `EndpointTests` covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
 - **Role credentials name this repository.** Their scope is `project:github.com/chain-of-trust-lab/rest-api`. Renaming
   or moving the repository means reissuing them from `../network/04.bootstrap`.
 - **Run agent calls on the runner host, not in a `container:` job.** The agent's address and key are in
