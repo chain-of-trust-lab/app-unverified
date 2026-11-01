@@ -1,0 +1,11 @@
+spring:
+  application:
+    name: sbom-poc
+
+management:
+  endpoints:
+    web:
+      discovery:
+        enabled: false
+      exposure:
+        include: health
