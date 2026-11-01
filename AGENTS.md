@@ -24,8 +24,8 @@ go to GitHub Packages and images to Docker Hub.
 ## Current state
 
 The repository has the application skeleton and the health check, but no business endpoints, publishing, Dockerfile or
-workflows yet. Two clean builds of one commit give the same jar digest on one machine. This has not been tested across
-machines or JDK builds.
+workflows yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
+This has not been tested across machines or operating systems.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.
 
@@ -37,8 +37,17 @@ machines or JDK builds.
 ./gradlew bootRun
 ```
 
-Gradle needs a JDK on the host to start. It then compiles and tests with Java 25, which the Foojay plugin downloads if
-it is missing.
+Gradle needs a JDK on the host to start. It then compiles and tests with the exact Temurin version in `.java-version`.
+The Foojay plugin downloads a Temurin 25 if none is installed, and the build fails if that is not the exact version.
+
+After changing a dependency or plugin, update the pins and review what changed:
+
+```shell
+./gradlew dependencies --write-locks
+./gradlew --write-verification-metadata sha256 dependencies test bootJar
+```
+
+Do not regenerate the pins to get past a verification failure without finding out why the checksum changed.
 
 ## Pipeline to implement
 
@@ -80,6 +89,12 @@ this table, follow the doc and fix the table.
   only build published packages from a clean checkout.
 - **The SBOM is not an exact list of the jar's libraries.** It covers `runtimeClasspath`, so it includes Spring Boot
   starters and `jackson-bom`, which the jar does not ship. The jar's `spring-boot-jarmode-tools` is not in the SBOM.
+- **Build inputs are pinned, so changing them can change the digest.** The pins are `distributionSha256Sum`,
+  `gradle.lockfile`, `gradle/verification-metadata.xml` and `.java-version`. Changing the lockfile can change
+  `BOOT-INF/classpath.idx` even when the libraries stay the same.
+- **Verification checksums are not signatures.** They were recorded on first download, so they detect later changes but
+  do not prove the first download was genuine. `-sources` and `-javadoc` jars are trusted without checks so that IDEs
+  can download them.
 - **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and no
   automated test covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
 - **Role credentials name this repository.** Their scope is `project:github.com/chain-of-trust-lab/rest-api`. Renaming
