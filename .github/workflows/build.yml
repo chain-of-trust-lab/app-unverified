@@ -1,0 +1,27 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build code
+        run: ./gradlew clean bootJar --console=plain
+
+      - name: Build package
+        run: |
+          cp build/libs/rest-api-*.jar rest-api.jar
+          sha256sum rest-api.jar
+          docker build -t "rest-api:$GITHUB_SHA" .
+          docker image inspect --format '{{.Id}}' "rest-api:$GITHUB_SHA"

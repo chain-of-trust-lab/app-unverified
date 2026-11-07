@@ -24,7 +24,8 @@ go to GitHub Packages and images to Docker Hub.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
-publishing or workflow yet. The `Dockerfile` has not been built yet. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
+publishing yet. `.github/workflows/build.yml` builds the jar and the image in one job, with no VCs, and has not run yet.
+Building the image from the jar it just built is temporary: the design builds it from the delivered package. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.
