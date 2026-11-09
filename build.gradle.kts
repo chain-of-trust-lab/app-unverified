@@ -52,7 +52,7 @@ tasks.jar {
 }
 
 // a toolchain can only request a major version, so check the exact one here
-val checkJdkVersion by tasks.registering {
+val checkJdkVersion = tasks.register("checkJdkVersion") {
     val launcher = javaToolchains.launcherFor(java.toolchain)
     val expected = file(".java-version").readText().trim()
     doLast {

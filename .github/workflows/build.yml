@@ -9,8 +9,11 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  package:
     runs-on: ubuntu-latest
+    # gradle:9.8.2-jdk25 with Temurin 25.0.5+8, which must match .java-version
+    container:
+      image: gradle:9.8.2-jdk25@sha256:e46e15353757ef9c9be0197a243653e88d25ebcd4c3c841057cf839c11fcf898
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,6 +25,29 @@ jobs:
       - name: Build package
         run: |
           cp build/libs/rest-api-*.jar rest-api.jar
+          sha256sum rest-api.jar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rest-api.jar
+          path: rest-api.jar
+          if-no-files-found: error
+
+  # no Docker inside a container job, so the image is built on the host
+  image:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api.jar
+
+      - name: Build image
+        run: |
           sha256sum rest-api.jar
           docker build -t "rest-api:$GITHUB_SHA" .
           docker image inspect --format '{{.Id}}' "rest-api:$GITHUB_SHA"

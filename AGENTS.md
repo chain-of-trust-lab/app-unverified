@@ -24,7 +24,9 @@ go to GitHub Packages and images to Docker Hub.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
-publishing yet. `.github/workflows/build.yml` builds the jar and the image in one job, with no VCs, and has not run yet.
+publishing yet. `.github/workflows/build.yml` builds the jar in a `gradle:9.8.2-jdk25` container pinned by digest, then the image in a
+second job on the host because a container job has no Docker. It issues no VCs and has not run yet. The container's JDK
+must match `.java-version`, so bump both together.
 Building the image from the jar it just built is temporary: the design builds it from the delivered package. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
