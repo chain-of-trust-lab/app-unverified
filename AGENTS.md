@@ -10,7 +10,7 @@ Infrastructure: `../network`, with its own `AGENTS.md`
 
 ## Stack
 
-Kotlin 2.3, Spring Boot 4.1 (Web MVC, Actuator), Java 25 toolchain, Gradle 9.8 wrapper, CycloneDX SBOM plugin. Packages
+Kotlin 2.3, Spring Boot 4.1 (Web MVC, Actuator), Java 25 toolchain, Gradle 9.9 wrapper, CycloneDX SBOM plugin. Packages
 go to GitHub Packages and images to Docker Hub.
 
 | Name           | Value                                                                              |
@@ -24,9 +24,8 @@ go to GitHub Packages and images to Docker Hub.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
-publishing yet. `.github/workflows/build.yml` builds the jar in a `gradle:9.8.2-jdk25` container pinned by digest, then the image in a
-second job on the host because a container job has no Docker. It issues no VCs and has not run yet. The container's JDK
-must match `.java-version`, so bump both together.
+publishing yet. `.github/workflows/build.yml` builds the jar in a `gradle:9.9.1-jdk25` container pinned by digest, then the image in a
+second job on the host because a container job has no Docker. It issues no VCs.
 Building the image from the jar it just built is temporary: the design builds it from the delivered package. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
@@ -40,8 +39,8 @@ This has not been tested across machines or operating systems.
 ./gradlew bootRun
 ```
 
-Gradle needs a JDK on the host to start. It then compiles and tests with the exact Temurin version in `.java-version`.
-The Foojay plugin downloads a Temurin 25 if none is installed, and the build fails if that is not the exact version.
+Gradle needs a JDK on the host to start. It then compiles and tests with any Temurin 25, and the Foojay plugin downloads
+one if none is installed. The exact version is not checked, so two builds on different JDK updates may differ.
 
 The image is built from the jar delivered to the package registry, never from source. The pipeline downloads it, checks
 its digest and saves it as `rest-api.jar` before running `docker build`.
@@ -96,7 +95,7 @@ this table, follow the doc and fix the table.
 - **The SBOM is not an exact list of the jar's libraries.** It covers `runtimeClasspath`, so it includes Spring Boot
   starters and `jackson-bom`, which the jar does not ship. The jar's `spring-boot-jarmode-tools` is not in the SBOM.
 - **Build inputs are pinned, so changing them can change the digest.** The pins are `distributionSha256Sum`,
-  `gradle.lockfile`, `gradle/verification-metadata.xml` and `.java-version`. Changing the lockfile can change
+  `gradle.lockfile`, `gradle/verification-metadata.xml` and the build container's digest. Changing the lockfile can change
   `BOOT-INF/classpath.idx` even when the libraries stay the same.
 - **Verification checksums are not signatures.** They were recorded on first download, so they detect later changes but
   do not prove the first download was genuine. `-sources` and `-javadoc` jars are trusted without checks so that IDEs

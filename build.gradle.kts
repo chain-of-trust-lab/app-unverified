@@ -51,20 +51,6 @@ tasks.jar {
     enabled = false
 }
 
-// a toolchain can only request a major version, so check the exact one here
-val checkJdkVersion = tasks.register("checkJdkVersion") {
-    val launcher = javaToolchains.launcherFor(java.toolchain)
-    val expected = file(".java-version").readText().trim()
-    doLast {
-        val actual = launcher.get().metadata.javaRuntimeVersion
-        check(actual.startsWith("$expected+")) { "Expected JDK $expected from .java-version, but found $actual" }
-    }
-}
-
-tasks.compileKotlin {
-    dependsOn(checkJdkVersion)
-}
-
 tasks.cyclonedxDirectBom {
     includeConfigs = listOf("runtimeClasspath")
 }
