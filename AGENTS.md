@@ -26,8 +26,9 @@ organization.
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check.
 `.github/workflows/build.yml` runs eight jobs in a chain: Build Code, Test Code, Build Package, Test Package, Deliver
-Package, Build Image, Test Image and Deliver Image. All of them run on `ubuntu-latest` for now, not on the self-hosted
-runners. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by digest. The test jobs only print a message,
+Package, Build Image, Test Image and Deliver Image. Each job runs on its stage's self-hosted runner (`build`, `test` or
+`deliver`), so the jobs of a stage share one machine. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by
+digest, with the runner's Gradle limits passed on the command line and the Gradle home inside the container. The test jobs only print a message,
 and no job issues VCs yet.
 Deliver Package uploads the built jar to GitHub Packages with `curl`, so the published file is the built one. Build
 Image downloads it from there, checks its digest and builds the image. Deliver Image pushes the saved image to
@@ -126,5 +127,5 @@ this table, follow the doc and fix the table.
 ## Testing changes
 
 - Run `./gradlew test` for application and build changes.
-- No job has run on a runner yet, so the runner-to-agent rules and the key file are unproven until the first one does.
+- No job calls an agent yet, so the runner-to-agent rules and the key file are unproven until the first one does.
 - Say plainly what ran locally, what ran on a real runner, and what has not run at all.

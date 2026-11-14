@@ -13,15 +13,21 @@ env:
   PACKAGE_PATH: com/github/chain-of-trust-lab/rest-api
   IMAGE: ghcr.io/${{ github.repository }}
 
-# Every job runs on ubuntu-latest for now. Later each stage moves to its own self-hosted runner, so that all jobs of a
-# stage run on the same machine: runs-on: [self-hosted, build], [self-hosted, test] or [self-hosted, deliver].
+# Each stage has one self-hosted runner (../network/05.runners), so all jobs of a stage run on the same machine.
+# The runners are long-lived: every job starts from a clean workspace and nothing is cached between jobs.
+# Never add pull_request or pull_request_target triggers: a fork's code would run on these runners.
 jobs:
   build_code:
     name: Build Code
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, build]
     # gradle:9.9.1-jdk25 with Temurin 25.0.5+8
     container:
       image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
+    env:
+      # the container does not see the runner's ~/.gradle, so set its limits here, and keep the Gradle home inside
+      # the container so that nothing is cached on the runner
+      GRADLE_USER_HOME: /tmp/gradle-home
+      GRADLE_FLAGS: --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx1g -Pkotlin.compiler.execution.strategy=in-process
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,24 +39,34 @@ jobs:
         run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Compile
-        run: ./gradlew clean classes --console=plain
+        run: ./gradlew $GRADLE_FLAGS clean classes --console=plain
+
+      # files written as root in the container would stop the runner user from cleaning the workspace in the next job
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
 
   test_code:
     name: Test Code
     needs: build_code
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, test]
     steps:
       - run: echo "Test code"
 
   build_package:
     name: Build Package
     needs: test_code
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, build]
     container:
       image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha256: ${{ steps.package.outputs.sha256 }}
+    env:
+      # the container does not see the runner's ~/.gradle, so set its limits here, and keep the Gradle home inside
+      # the container so that nothing is cached on the runner
+      GRADLE_USER_HOME: /tmp/gradle-home
+      GRADLE_FLAGS: --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx1g -Pkotlin.compiler.execution.strategy=in-process
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,7 +76,7 @@ jobs:
         run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Build package
-        run: ./gradlew clean bootJar --console=plain
+        run: ./gradlew $GRADLE_FLAGS clean bootJar --console=plain
 
       - name: Record version and digest
         id: package
@@ -81,17 +97,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # files written as root in the container would stop the runner user from cleaning the workspace in the next job
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
+
   test_package:
     name: Test Package
     needs: build_package
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, test]
     steps:
       - run: echo "Test package"
 
   deliver_package:
     name: Deliver Package
     needs: [build_package, test_package]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, deliver]
     permissions:
       contents: read
       packages: write
@@ -100,6 +121,10 @@ jobs:
       SHA256: ${{ needs.build_package.outputs.sha256 }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      # no checkout cleans this workspace, so remove what earlier runs left
+      - name: Empty the workspace
+        run: find . -mindepth 1 -delete
+
       - uses: actions/download-artifact@v8
         with:
           name: rest-api.jar
@@ -131,7 +156,7 @@ jobs:
   build_image:
     name: Build Image
     needs: [build_package, deliver_package]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, build]
     permissions:
       contents: read
       packages: read
@@ -163,17 +188,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # the runner is long-lived, so do not leave the image in its Docker
+      - name: Remove the local image
+        if: always()
+        run: docker image rm "$IMAGE:$VERSION" || true
+
   test_image:
     name: Test Image
     needs: build_image
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, test]
     steps:
       - run: echo "Test image"
 
   deliver_image:
     name: Deliver Image
     needs: [build_package, build_image, test_image]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, deliver]
     permissions:
       contents: read
       packages: write
@@ -183,6 +213,10 @@ jobs:
       CRANE_VERSION: v0.22.1
       CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
     steps:
+      # no checkout cleans this workspace, so remove what earlier runs left
+      - name: Empty the workspace
+        run: find . -mindepth 1 -delete
+
       - uses: actions/download-artifact@v8
         with:
           name: rest-api-image.tar
@@ -201,3 +235,8 @@ jobs:
         run: |
           echo "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           crane push rest-api-image.tar "$IMAGE:$VERSION"
+
+      # the runner is long-lived, so do not leave the login in its home
+      - name: Log out
+        if: always()
+        run: crane auth logout ghcr.io || true
