@@ -25,7 +25,7 @@ organization.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check.
-`.github/workflows/build.yml` runs eight jobs in a chain: Build Code, Test Code, Build Package, Test Package, Deliver
+`.github/workflows/pipeline.yml` ("Delivery Pipeline") runs eight jobs in a chain: Build Code, Test Code, Build Package, Test Package, Deliver
 Package, Build Image, Test Image and Deliver Image. Each job runs on its stage's self-hosted runner (`build`, `test` or
 `deliver`), so the jobs of a stage share one machine. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by
 digest, with the runner's Gradle limits passed on the command line and the Gradle home inside the container. The test jobs only print a message,
