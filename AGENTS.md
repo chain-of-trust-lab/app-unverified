@@ -11,7 +11,8 @@ Infrastructure: `../network`, with its own `AGENTS.md`
 ## Stack
 
 Kotlin 2.3, Spring Boot 4.1 (Web MVC, Actuator), Java 25 toolchain, Gradle 9.9 wrapper, CycloneDX SBOM plugin. Packages
-go to GitHub Packages and images to Docker Hub.
+go to GitHub Packages (Maven) and images to the GitHub Container Registry, both under the `chain-of-trust-lab`
+organization.
 
 | Name           | Value                                                                              |
 |----------------|------------------------------------------------------------------------------------|
@@ -23,10 +24,16 @@ go to GitHub Packages and images to Docker Hub.
 
 ## Current state
 
-The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check. There is no
-publishing yet. `.github/workflows/build.yml` builds the jar in a `gradle:9.9.1-jdk25` container pinned by digest, then the image in a
-second job on the host because a container job has no Docker. It issues no VCs.
-Building the image from the jar it just built is temporary: the design builds it from the delivered package. Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
+The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check.
+`.github/workflows/build.yml` runs eight jobs in a chain: Build Code, Test Code, Build Package, Test Package, Deliver
+Package, Build Image, Test Image and Deliver Image. All of them run on `ubuntu-latest` for now, not on the self-hosted
+runners. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by digest. The test jobs only print a message,
+and no job issues VCs yet.
+Deliver Package uploads the built jar to GitHub Packages with `curl`, so the published file is the built one. Build
+Image downloads it from there, checks its digest and builds the image. Deliver Image pushes the saved image to
+`ghcr.io/chain-of-trust-lab/rest-api` with `crane`, because the `deliver` runner has no Docker. A version can be
+published only once, so re-running the workflow for the same commit fails at Deliver Package.
+Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
 `README.md` stays short on purpose. Thesis details belong in the doc.

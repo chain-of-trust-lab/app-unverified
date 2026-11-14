@@ -8,8 +8,16 @@ on:
 permissions:
   contents: read
 
+env:
+  PACKAGE_REPOSITORY: https://maven.pkg.github.com/${{ github.repository }}
+  PACKAGE_PATH: com/github/chain-of-trust-lab/rest-api
+  IMAGE: ghcr.io/${{ github.repository }}
+
+# Every job runs on ubuntu-latest for now. Later each stage moves to its own self-hosted runner, so that all jobs of a
+# stage run on the same machine: runs-on: [self-hosted, build], [self-hosted, test] or [self-hosted, deliver].
 jobs:
-  package:
+  build_code:
+    name: Build Code
     runs-on: ubuntu-latest
     # gradle:9.9.1-jdk25 with Temurin 25.0.5+8
     container:
@@ -22,37 +30,174 @@ jobs:
       # the workspace belongs to the host's runner user, not to root in the container, so git refuses it
       # and the version cannot be read. actions/checkout only trusts it for its own step.
       - name: Trust the workspace for git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build code
-        run: ./gradlew clean bootJar --console=plain
+      - name: Compile
+        run: ./gradlew clean classes --console=plain
+
+  test_code:
+    name: Test Code
+    needs: build_code
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Test code"
+
+  build_package:
+    name: Build Package
+    needs: test_code
+    runs-on: ubuntu-latest
+    container:
+      image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Trust the workspace for git
+        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Build package
+        run: ./gradlew clean bootJar --console=plain
+
+      - name: Record version and digest
+        id: package
         run: |
-          cp build/libs/rest-api-*.jar rest-api.jar
-          sha256sum rest-api.jar
+          jar=$(ls build/libs/rest-api-*.jar)
+          version=$(basename "$jar" .jar)
+          version=${version#rest-api-}
+          cp "$jar" rest-api.jar
+          sha256=$(sha256sum rest-api.jar | cut -d' ' -f1)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >>"$GITHUB_OUTPUT"
+          echo "rest-api $version: $sha256"
 
       - uses: actions/upload-artifact@v7
         with:
           name: rest-api.jar
           path: rest-api.jar
           if-no-files-found: error
+          retention-days: 1
 
-  # no Docker inside a container job, so the image is built on the host
-  image:
-    needs: package
+  test_package:
+    name: Test Package
+    needs: build_package
     runs-on: ubuntu-latest
+    steps:
+      - run: echo "Test package"
+
+  deliver_package:
+    name: Deliver Package
+    needs: [build_package, test_package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.build_package.outputs.version }}
+      SHA256: ${{ needs.build_package.outputs.sha256 }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api.jar
+
+      - name: Check the digest
+        run: echo "$SHA256  rest-api.jar" | sha256sum -c -
+
+      # upload the exact file that was built, so the published digest is the built one. The POM has no
+      # dependencies because the Spring Boot jar contains them.
+      - name: Publish to GitHub Packages
+        run: |
+          cat >rest-api.pom <<POM
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.github.chain-of-trust-lab</groupId>
+            <artifactId>rest-api</artifactId>
+            <version>$VERSION</version>
+            <packaging>jar</packaging>
+          </project>
+          POM
+          base="$PACKAGE_REPOSITORY/$PACKAGE_PATH/$VERSION/rest-api-$VERSION"
+          for file in jar pom; do
+            curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $GITHUB_TOKEN" \
+              --upload-file "rest-api.$file" "$base.$file"
+          done
+          echo "Published com.github.chain-of-trust-lab:rest-api:$VERSION"
+
+  build_image:
+    name: Build Image
+    needs: [build_package, deliver_package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VERSION: ${{ needs.build_package.outputs.version }}
+      SHA256: ${{ needs.build_package.outputs.sha256 }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: rest-api.jar
+      # the image is built from the delivered package, never from source
+      - name: Download the delivered package
+        run: |
+          curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o rest-api.jar \
+            "$PACKAGE_REPOSITORY/$PACKAGE_PATH/$VERSION/rest-api-$VERSION.jar"
+          echo "$SHA256  rest-api.jar" | sha256sum -c -
 
       - name: Build image
         run: |
-          sha256sum rest-api.jar
-          docker build -t "rest-api:$GITHUB_SHA" .
-          docker image inspect --format '{{.Id}}' "rest-api:$GITHUB_SHA"
+          docker build -t "$IMAGE:$VERSION" .
+          docker save -o rest-api-image.tar "$IMAGE:$VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rest-api-image.tar
+          path: rest-api-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  test_image:
+    name: Test Image
+    needs: build_image
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Test image"
+
+  deliver_image:
+    name: Deliver Image
+    needs: [build_package, build_image, test_image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.build_package.outputs.version }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CRANE_VERSION: v0.22.1
+      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api-image.tar
+
+      # crane pushes without Docker, which the deliver runner does not have
+      - name: Install crane
+        run: |
+          curl -fsSL -o crane.tar.gz \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "$CRANE_SHA256  crane.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/crane"
+          tar xzf crane.tar.gz -C "$RUNNER_TEMP/crane" crane
+          echo "$RUNNER_TEMP/crane" >>"$GITHUB_PATH"
+
+      - name: Publish to GitHub Container Registry
+        run: |
+          echo "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          crane push rest-api-image.tar "$IMAGE:$VERSION"
