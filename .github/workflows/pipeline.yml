@@ -17,51 +17,16 @@ env:
 # The runners are long-lived: every job starts from a clean workspace and nothing is cached between jobs.
 # Never add pull_request or pull_request_target triggers: a fork's code would run on these runners.
 jobs:
-  build_code:
-    name: Build Code
-    runs-on: [self-hosted, build]
-    # gradle:9.9.1-jdk25 with Temurin 25.0.5+8
-    container:
-      image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
-    env:
-      # the container does not see the runner's ~/.gradle, so set its limits here, and keep the Gradle home inside
-      # the container so that nothing is cached on the runner
-      GRADLE_USER_HOME: /tmp/gradle-home
-      GRADLE_FLAGS: --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx1g -Pkotlin.compiler.execution.strategy=in-process
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # the workspace belongs to the host's runner user, not to root in the container, so git refuses it
-      # and the version cannot be read. actions/checkout only trusts it for its own step.
-      - name: Trust the workspace for git
-        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Compile
-        run: ./gradlew $GRADLE_FLAGS clean classes --console=plain
-
-      # files written as root in the container would stop the runner user from cleaning the workspace in the next job
-      - name: Return the workspace to the runner user
-        if: always()
-        run: chown -R "$(stat -c %u:%g "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
-
-  test_code:
-    name: Test Code
-    needs: build_code
-    runs-on: [self-hosted, test]
-    steps:
-      - run: echo "Test code"
-
+  # the first step: compiles the commit, runs the unit tests and packages the jar, all from the same source
   build_package:
     name: Build Package
-    needs: test_code
     runs-on: [self-hosted, build]
     container:
       image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha256: ${{ steps.package.outputs.sha256 }}
+      test_report_sha256: ${{ steps.tests.outputs.sha256 }}
     env:
       # the container does not see the runner's ~/.gradle, so set its limits here, and keep the Gradle home inside
       # the container so that nothing is cached on the runner
@@ -75,8 +40,26 @@ jobs:
       - name: Trust the workspace for git
         run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build package
-        run: ./gradlew $GRADLE_FLAGS clean bootJar --console=plain
+      # a failing unit test stops the job before the jar exists
+      - name: Compile, test and package
+        run: ./gradlew $GRADLE_FLAGS clean test bootJar --console=plain
+
+      # the JUnit results in a reproducible archive (fixed order, owner and times), so its digest names this test run
+      - name: Record the unit-test report
+        id: tests
+        run: |
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='1970-01-01 00:00Z' \
+            -C build/test-results/test -cf unit-test-report.tar .
+          sha256=$(sha256sum unit-test-report.tar | cut -d' ' -f1)
+          echo "sha256=$sha256" >>"$GITHUB_OUTPUT"
+          echo "unit-test report: $sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-report.tar
+          path: unit-test-report.tar
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Record version and digest
         id: package

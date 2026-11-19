@@ -25,8 +25,9 @@ organization.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check.
-`.github/workflows/pipeline.yml` ("Delivery Pipeline") runs eight jobs in a chain: Build Code, Test Code, Build Package, Test Package, Deliver
-Package, Build Image, Test Image and Deliver Image. Each job runs on its stage's self-hosted runner (`build`, `test` or
+`.github/workflows/pipeline.yml` ("Delivery Pipeline") runs six jobs in a chain: Build Package, Test Package, Deliver Package, Build
+Image, Test Image and Deliver Image. Build Package is the first step: it compiles the commit, runs the unit tests and
+packages the jar, and records the digest of the unit-test report. Each job runs on its stage's self-hosted runner (`build`, `test` or
 `deliver`), so the jobs of a stage share one machine. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by
 digest, with the runner's Gradle limits passed on the command line and the Gradle home inside the container. The test jobs only print a message,
 and no job issues VCs yet.
@@ -70,8 +71,7 @@ previous VC by hash and to its artifact by digest.
 | Stage (runner label) | Step                                   | Verifies first                               | Issues                                                                  |
 |----------------------|----------------------------------------|----------------------------------------------|-------------------------------------------------------------------------|
 | Outside the pipeline | Maintainer commits                     |                                              | Source committed                                                        |
-| `test`               | Test code                              | Source committed                             | Source tested                                                           |
-| `build`              | Build code, build package              | Source committed                             | Package built: commit SHA, workflow digest, SBOM digest, package digest |
+| `build`              | Build package (compile, unit tests)    | Source committed                             | Package built: commit SHA, workflow digest, SBOM, unit-test report and package digests |
 | `test`               | Test package (dependency scan)         | Package built, package digest                | Package tested                                                          |
 | `deliver`            | Deliver package                        | Package built, Package tested                | Package published                                                       |
 | `build`              | Build image from the delivered package | Package published, recomputed package digest | Image built                                                             |
