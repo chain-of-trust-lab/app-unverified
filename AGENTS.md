@@ -31,6 +31,9 @@ packages the jar, and records the digest of the unit-test report. Each job runs 
 `deliver`), so the jobs of a stage share one machine. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by
 digest, with the runner's Gradle limits passed on the command line and the Gradle home inside the container. The test jobs only print a message,
 and no job issues VCs yet.
+`.github/workflows/agents.yml` ("Agent Check", run by hand) checks on each runner host that the job reaches its own
+agent through `/etc/agent/url` and `/etc/agent/admin-api-key`, and that the agent has an active connection to the
+project agent.
 Deliver Package uploads the built jar to GitHub Packages with `curl`, so the published file is the built one. Build
 Image downloads it from there, checks its digest and builds the image. Deliver Image pushes the saved image to
 `ghcr.io/chain-of-trust-lab/rest-api` with `crane`, because the `deliver` runner has no Docker. A version can be

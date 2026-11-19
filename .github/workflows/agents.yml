@@ -1,0 +1,51 @@
+name: Agent Check
+
+# Checks that each stage's runner reaches its own agent: the files ../network/05.runners puts on the runner host, the
+# agent's admin API at its private IP, its public DID and its connection to the project agent made by
+# ../network/04.bootstrap. Run it after a rebuild of the agents or runners. It changes nothing on the agents.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check ${{ matrix.stage }} agent
+    runs-on: [self-hosted, "${{ matrix.stage }}"]
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [build, test, deliver, deploy]
+    # on the host, not in a container: only the host has /etc/agent
+    steps:
+      - name: Check the agent files
+        run: |
+          test -s /etc/agent/url || { echo "::error::/etc/agent/url is missing or empty"; exit 1; }
+          test -r /etc/agent/admin-api-key || { echo "::error::/etc/agent/admin-api-key is not readable"; exit 1; }
+          stat -c '%a %U:%G' /etc/agent/admin-api-key
+          echo "agent: $(cat /etc/agent/url)"
+
+      # the key goes into a header file that only this job reads, so it never shows up in a process list or the log
+      - name: Call the agent
+        run: |
+          echo "::add-mask::$(cat /etc/agent/admin-api-key)"
+          headers="$RUNNER_TEMP/agent-headers"
+          (umask 077 && printf 'X-API-Key: %s\n' "$(cat /etc/agent/admin-api-key)" >"$headers")
+          trap 'rm -f "$headers"' EXIT
+          agent() { curl -fsS --max-time 10 -H @"$headers" "$(cat /etc/agent/url)$1"; }
+
+          agent /status/ready | jq -e '.ready == true' >/dev/null || { echo "::error::agent is not ready"; exit 1; }
+          echo "ready"
+
+          did=$(agent /wallet/did/public | jq -r '.result.did // empty')
+          test -n "$did" || { echo "::error::agent has no public DID"; exit 1; }
+          echo "public DID: did:sov:$did"
+
+          # the bootstrap names this connection after the agent it connects to
+          connection=$(agent '/connections?alias=project' | jq -c '[.results[] | select(.state == "active" or .state == "completed")] | max_by(.created_at)')
+          test "$connection" != null || { echo "::error::no active connection to the project agent (run ../network/04.bootstrap)"; exit 1; }
+          # their_did is the connection's pairwise DID; the project agent's public DID is in their_public_did
+          jq -e '.their_public_did // "" | test("^did:sov:[1-9A-HJ-NP-Za-km-z]{21,22}$")' <<<"$connection" >/dev/null \
+            || { echo "::error::the project connection does not show the project agent's public DID"; exit 1; }
+          echo "project connection: $(jq -r '.connection_id' <<<"$connection") to $(jq -r '.their_public_did' <<<"$connection")"
