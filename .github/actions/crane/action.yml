@@ -1,0 +1,20 @@
+name: Install crane
+description: Installs crane, pinned by version and sha256, into the job's temporary directory and puts it on the PATH
+
+# crane reads and pushes images without Docker, which only the build and deploy runners have. Every job that installs
+# it gets the same version, so the image digest it computes from a tarball is the one it pushes.
+runs:
+  using: composite
+  steps:
+    - name: Install crane
+      shell: bash
+      env:
+        CRANE_VERSION: v0.22.1
+        CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/crane.tar.gz" \
+          "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+        echo "$CRANE_SHA256  $RUNNER_TEMP/crane.tar.gz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/crane"
+        tar xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane" crane
+        echo "$RUNNER_TEMP/crane" >>"$GITHUB_PATH"

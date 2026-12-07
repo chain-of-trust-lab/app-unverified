@@ -25,19 +25,34 @@ organization.
 ## Current state
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, plus the health check.
-`.github/workflows/pipeline.yml` ("Delivery Pipeline") runs six jobs in a chain: Build Package, Test Package, Deliver Package, Build
-Image, Test Image and Deliver Image. Build Package is the first step: it compiles the commit, runs the unit tests and
-packages the jar, and records the digest of the unit-test report. Each job runs on its stage's self-hosted runner (`build`, `test` or
-`deliver`), so the jobs of a stage share one machine. The Gradle jobs run in a `gradle:9.9.1-jdk25` container pinned by
-digest, with the runner's Gradle limits passed on the command line and the Gradle home inside the container. The test jobs only print a message,
-and no job issues VCs yet.
+`.github/workflows/pipeline.yml` ("Delivery Pipeline") runs nine jobs in a chain (table below). Each job runs on its
+stage's self-hosted runner (`build`, `test`, `deliver` or `deploy`), so the jobs of a stage share one machine. Build
+Package runs in a `gradle:9.9.1-jdk25` container pinned by digest, with the runner's Gradle limits passed on the command
+line and the Gradle home inside the container. The test jobs are placeholders: they write a small report naming the
+artifact, with result Passed.
+Every job except Build Package verifies its predecessor credential and issues its own through
+`.github/provenance/provenance.sh` (bash, curl and jq): `await`/`predecessor` request the run's last credential from the
+project agent and verify it, `chain` does that for the whole chain at the deploy gate, and `issue` builds the next
+credential (artifact, inputs, `previousCredential`, `pipelineRun` taken from the predecessor and the run) and offers it.
+The project controller (`github.com/chain-of-trust-lab/project-controller`) decides what it accepts and shows.
+The script checks that ACA-Py verified the presentation, that the project agent's DID signed it, the type, the run
+(`pipelineRun` including the workflow digest read from git), the artifact digest the job holds, each issuer's role
+credential from `ORGANIZATION_DID` with `scope` equal to the repository URL, and every link digest. `ORGANIZATION_DID` is
+a repository variable, the trust anchor; the jobs fail if it is unset. The script has only run against a fake agent.
 `.github/workflows/agents.yml` ("Agent Check", run by hand) checks on each runner host that the job reaches its own
 agent through `/etc/agent/url` and `/etc/agent/admin-api-key`, and that the agent has an active connection to the
 project agent.
-Deliver Package uploads the built jar to GitHub Packages with `curl`, so the published file is the built one. Build
-Image downloads it from there, checks its digest and builds the image. Deliver Image pushes the saved image to
-`ghcr.io/chain-of-trust-lab/rest-api` with `crane`, because the `deliver` runner has no Docker. A version can be
-published only once, so re-running the workflow for the same commit fails at Deliver Package.
+Deliver Package uploads the built jar to GitHub Packages with `curl` and reads it back, so the published file is the
+built one. Build Image downloads it from there, checks its digest and builds the image. The image digest is the manifest
+digest that `crane digest --tarball` computes from the `docker save` tarball. Build Image, Test Image and Deliver Image
+compute it with the same pinned crane (`.github/actions/crane`), and Deliver Image checks that `crane push` and the
+registry give the same digest. Deliver Image pushes because the `deliver` runner has no Docker. A version can be
+published only once, so re-running the workflow for the same commit fails at Deliver Package. A re-run is also a new
+run attempt, which needs a new Source committed credential.
+Deploy waits up to 4 hours for the Image approved credential, verifies the whole chain, runs `kubectl set image` by
+digest on Deployment `rest-api` (container `rest-api`, namespace `production`, kubeconfig
+`/etc/production/kubeconfig` on the deploy runner), waits for the rollout and checks that every running pod has the
+approved digest before it issues Image deployed.
 Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache.
 This has not been tested across machines or operating systems.
 
@@ -66,21 +81,31 @@ After changing a dependency or plugin, update the pins and review what changed:
 
 Do not regenerate the pins to get past a verification failure without finding out why the checksum changed.
 
-## Pipeline to implement
+## Pipeline
 
-Workflows go in `.github/workflows`. Each step verifies, works, then attests. A step that issues a VC links it to the
-previous VC by hash and to its artifact by digest.
+Each step verifies, works, then attests. A step that issues a VC links it to the previous VC by hash and to its
+artifact by digest. A stage receives only its predecessor's credential, plus its issuer's role credential.
 
-| Stage (runner label) | Step                                   | Verifies first                               | Issues                                                                  |
-|----------------------|----------------------------------------|----------------------------------------------|-------------------------------------------------------------------------|
-| Outside the pipeline | Maintainer commits                     |                                              | Source committed                                                        |
-| `build`              | Build package (compile, unit tests)    | Source committed                             | Package built: commit SHA, workflow digest, SBOM, unit-test report and package digests |
-| `test`               | Test package (dependency scan)         | Package built, package digest                | Package tested                                                          |
-| `deliver`            | Deliver package                        | Package built, Package tested                | Package published                                                       |
-| `build`              | Build image from the delivered package | Package published, recomputed package digest | Image built                                                             |
-| `test`               | Test image                             | Image built                                  | Image tested                                                            |
-| `deliver`            | Deliver image                          | Image built, Image tested                    | Image published                                                         |
-| `deploy`             | Approve and deploy                     | Full chain, revocation, policy               | Image approved (approvers), Image deployed (gate)                       |
+| Stage (runner label) | Job                                  | Verifies first                                  | Issues                                                        |
+|----------------------|--------------------------------------|-------------------------------------------------|---------------------------------------------------------------|
+| Outside the pipeline | `attestor source-committed`          | The run builds the maintainer's commit          | Source committed                                              |
+| `build`              | Verify Source                        | Source committed for this run and commit (waits up to 1 h) |                                                    |
+| `build`              | Build Package (container)            |                                                 |                                                               |
+| `build`              | Attest Package                       | Source committed, jar and unit-test report digests | Package built: commit, SBOM, unit-test report and jar digests |
+| `test`               | Test Package (placeholder)           | Package built, jar digest                       | Package tested                                                |
+| `deliver`            | Deliver Package                      | Package tested, jar digest                      | Package published                                             |
+| `build`              | Build Image                          | Package published, its location, jar digest     | Image built                                                   |
+| `test`               | Test Image (placeholder)             | Image built, image digest                       | Image tested                                                  |
+| `deliver`            | Deliver Image                        | Image tested, image digest                      | Image published                                               |
+| Outside the pipeline | `attestor approve`                   | Image published                                 | Image approved                                                |
+| `deploy`             | Deploy                               | Full chain, once approved (waits up to 4 h)     | Image deployed (Production)                                   |
+
+The two credentials outside the pipeline are issued by people with `github.com/chain-of-trust-lab/attestor`, from the
+maintainer and approver agents. A push to `main` starts a run, and Verify Source waits for it: the maintainer then runs
+`attestor source-committed` with the run id and the pushed commit. Once Deliver Image is done, the release approver runs
+`attestor approve` with the same run id while Deploy waits. Its README has the commands.
+
+Not done yet: revocation and policy checks at the deploy gate, real tests, checking `/app/app.jar` in the image.
 
 The doc is the source of truth for VC contents, credential types and the attack scenarios A1-A12. If they disagree with
 this table, follow the doc and fix the table.
@@ -117,7 +142,8 @@ this table, follow the doc and fix the table.
 - **Keep the base image pinned by digest.** The Image built VC records it, and the tag alone can move.
 - **Keep Actuator limited to `health`.** Exposure and the disabled `/actuator` list are set in `application.yaml`, and
   `EndpointTests` covers them. Spring Boot has no built-in `status` endpoint: the status is in the health response.
-- **Role credentials name this repository.** Their scope is `project:github.com/chain-of-trust-lab/rest-api`. Renaming
+- **Role credentials name this repository.** The W3C role credentials have `scope` `https://github.com/chain-of-trust-lab/rest-api`, which must equal
+  `pipelineRun.repository`. Renaming
   or moving the repository means reissuing them from `../network/04.bootstrap`.
 - **Run agent calls on the runner host, not in a `container:` job.** The agent's address and key are in
   `/etc/agent/url` and `/etc/agent/admin-api-key`, and these are not mounted in a container. They are not GitHub secrets.
@@ -130,5 +156,7 @@ this table, follow the doc and fix the table.
 ## Testing changes
 
 - Run `./gradlew test` for application and build changes.
-- No job calls an agent yet, so the runner-to-agent rules and the key file are unproven until the first one does.
+- Test `.github/provenance/provenance.sh` with `bash -n`, `shellcheck` and a fake agent admin API: it calls only the
+  stage's own agent, with the key from `/etc/agent/admin-api-key` (override the directory with `PROVENANCE_AGENT_DIR`).
+- Never push to test the pipeline without being asked: a push to `main` runs it on the real runners and agents.
 - Say plainly what ran locally, what ran on a real runner, and what has not run at all.

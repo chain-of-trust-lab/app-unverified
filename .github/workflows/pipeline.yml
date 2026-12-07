@@ -12,20 +12,46 @@ env:
   PACKAGE_REPOSITORY: https://maven.pkg.github.com/${{ github.repository }}
   PACKAGE_PATH: com/github/chain-of-trust-lab/rest-api
   IMAGE: ghcr.io/${{ github.repository }}
+  # the trust anchor: role credentials count only if this DID issued them. Set it as a repository variable.
+  ORGANIZATION_DID: ${{ vars.ORGANIZATION_DID }}
+  # requests, verifies and issues the provenance credentials through the stage's own agent, on the runner host
+  PROVENANCE: .github/provenance/provenance.sh
 
-# Each stage has one self-hosted runner (../network/05.runners), so all jobs of a stage run on the same machine.
+# Each stage has one self-hosted runner (../network/06.runners), so all jobs of a stage run on the same machine.
 # The runners are long-lived: every job starts from a clean workspace and nothing is cached between jobs.
 # Never add pull_request or pull_request_target triggers: a fork's code would run on these runners.
+#
+# Each step verifies, works, then attests: it asks the project agent for the credential its step follows, checks it
+# against the artifact it holds, does its work, and offers its own credential linked to the one it checked. Agent
+# calls run on the runner host only, because a container job cannot read /etc/agent.
 jobs:
+  # the maintainer's tool issues the Source committed credential for this run; nothing is built before it exists
+  verify_source:
+    name: Verify Source
+    runs-on: [self-hosted, build]
+    timeout-minutes: 65
+    env:
+      PROVENANCE_AWAIT_TIMEOUT: 3600
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Wait for the Source committed credential
+        run: $PROVENANCE await SourceCommittedCredential "$RUNNER_TEMP/source-committed.json"
+
   # the first step: compiles the commit, runs the unit tests and packages the jar, all from the same source
   build_package:
     name: Build Package
+    needs: verify_source
     runs-on: [self-hosted, build]
     container:
       image: gradle:9.9.1-jdk25@sha256:39d599d8df1777d73b00b5bf928254ecd121802d518577fe08d41a3cf86aa45f
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha256: ${{ steps.package.outputs.sha256 }}
+      sbom_sha256: ${{ steps.package.outputs.sbom_sha256 }}
       test_report_sha256: ${{ steps.tests.outputs.sha256 }}
     env:
       # the container does not see the runner's ~/.gradle, so set its limits here, and keep the Gradle home inside
@@ -61,7 +87,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Record version and digest
+      # the SBOM digest is taken from the jar, so it names the SBOM that ships
+      - name: Record version and digests
         id: package
         run: |
           jar=$(ls build/libs/rest-api-*.jar)
@@ -69,9 +96,13 @@ jobs:
           version=${version#rest-api-}
           cp "$jar" rest-api.jar
           sha256=$(sha256sum rest-api.jar | cut -d' ' -f1)
+          mkdir -p build/sbom
+          (cd build/sbom && jar xf ../../rest-api.jar META-INF/sbom/application.cdx.json)
+          sbom_sha256=$(sha256sum build/sbom/META-INF/sbom/application.cdx.json | cut -d' ' -f1)
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "sha256=$sha256" >>"$GITHUB_OUTPUT"
-          echo "rest-api $version: $sha256"
+          echo "sbom_sha256=$sbom_sha256" >>"$GITHUB_OUTPUT"
+          echo "rest-api $version: $sha256, SBOM $sbom_sha256"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -85,12 +116,94 @@ jobs:
         if: always()
         run: chown -R "$(stat -c %u:%g "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
 
+  # Build Package runs in a container, which cannot reach the agent, so the build stage attests on the host
+  attest_package:
+    name: Attest Package
+    needs: build_package
+    runs-on: [self-hosted, build]
+    env:
+      VERSION: ${{ needs.build_package.outputs.version }}
+      SHA256: ${{ needs.build_package.outputs.sha256 }}
+      SBOM_SHA256: ${{ needs.build_package.outputs.sbom_sha256 }}
+      TEST_REPORT_SHA256: ${{ needs.build_package.outputs.test_report_sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api.jar
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unit-test-report.tar
+
+      - name: Check the digests
+        run: |
+          echo "$SHA256  rest-api.jar" | sha256sum -c -
+          echo "$TEST_REPORT_SHA256  unit-test-report.tar" | sha256sum -c -
+
+      # the Source committed credential must still be the run's last one, and name the commit that was built
+      - name: Verify the Source committed credential
+        run: $PROVENANCE predecessor SourceCommittedCredential "$RUNNER_TEMP/source-committed.json"
+
+      - name: Issue the Package built credential
+        run: |
+          fields=$(jq -n --arg version "$VERSION" --arg sha256 "$SHA256" --arg sbom "$SBOM_SHA256" \
+            --arg report "$TEST_REPORT_SHA256" '{
+              id: "urn:sha256:\($sha256)",
+              type: "Package",
+              name: "pkg:maven/com.github.chain-of-trust-lab/rest-api@\($version)",
+              digest: "sha256:\($sha256)",
+              sbomDigest: "sha256:\($sbom)",
+              reportDigest: "sha256:\($report)"
+            }')
+          $PROVENANCE issue PackageBuiltCredential "$RUNNER_TEMP/source-committed.json" "$fields"
+
   test_package:
     name: Test Package
-    needs: build_package
+    needs: [build_package, attest_package]
     runs-on: [self-hosted, test]
+    env:
+      SHA256: ${{ needs.build_package.outputs.sha256 }}
     steps:
-      - run: echo "Test package"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api.jar
+
+      - name: Verify the Package built credential
+        run: |
+          echo "$SHA256  rest-api.jar" | sha256sum -c -
+          $PROVENANCE predecessor PackageBuiltCredential "$RUNNER_TEMP/package-built.json" "sha256:$SHA256"
+
+      # placeholder until the dependency scan exists: a report that names the package and the result
+      - name: Test package
+        id: test
+        run: |
+          jq -cnS --arg digest "sha256:$SHA256" \
+            '{test: "placeholder", artifact: $digest, result: "Passed"}' >package-test-report.json
+          echo "sha256=$(sha256sum package-test-report.json | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-test-report.json
+          path: package-test-report.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Issue the Package tested credential
+        env:
+          REPORT_SHA256: ${{ steps.test.outputs.sha256 }}
+        run: |
+          $PROVENANCE issue PackageTestedCredential "$RUNNER_TEMP/package-built.json" \
+            "$(jq -n --arg report "sha256:$REPORT_SHA256" '{result: "Passed", reportDigest: $report}')"
 
   deliver_package:
     name: Deliver Package
@@ -104,16 +217,20 @@ jobs:
       SHA256: ${{ needs.build_package.outputs.sha256 }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      # no checkout cleans this workspace, so remove what earlier runs left
-      - name: Empty the workspace
-        run: find . -mindepth 1 -delete
+      # the checkout also removes what earlier runs left in the workspace
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
 
       - uses: actions/download-artifact@v8
         with:
           name: rest-api.jar
 
-      - name: Check the digest
-        run: echo "$SHA256  rest-api.jar" | sha256sum -c -
+      - name: Verify the Package tested credential
+        run: |
+          echo "$SHA256  rest-api.jar" | sha256sum -c -
+          $PROVENANCE predecessor PackageTestedCredential "$RUNNER_TEMP/package-tested.json" "sha256:$SHA256"
 
       # upload the exact file that was built, so the published digest is the built one. The POM has no
       # dependencies because the Spring Boot jar contains them.
@@ -136,6 +253,19 @@ jobs:
           done
           echo "Published com.github.chain-of-trust-lab:rest-api:$VERSION"
 
+      # the credential names what the registry serves, so read it back
+      - name: Check the published package
+        run: |
+          curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o published.jar \
+            "$PACKAGE_REPOSITORY/$PACKAGE_PATH/$VERSION/rest-api-$VERSION.jar"
+          echo "$SHA256  published.jar" | sha256sum -c -
+
+      - name: Issue the Package published credential
+        run: |
+          fields=$(jq -n --arg location "$PACKAGE_REPOSITORY/$PACKAGE_PATH/$VERSION/rest-api-$VERSION.jar" \
+            '{location: $location, registry: "https://maven.pkg.github.com"}')
+          $PROVENANCE issue PackagePublishedCredential "$RUNNER_TEMP/package-tested.json" "$fields"
+
   build_image:
     name: Build Image
     needs: [build_package, deliver_package]
@@ -152,6 +282,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # the credential must name the package this job downloads, at the place this job downloads it from
+      - name: Verify the Package published credential
+        run: |
+          $PROVENANCE predecessor PackagePublishedCredential "$RUNNER_TEMP/package-published.json" "sha256:$SHA256"
+          location=$(jq -r .credentialSubject.location "$RUNNER_TEMP/package-published.json")
+          test "$location" = "$PACKAGE_REPOSITORY/$PACKAGE_PATH/$VERSION/rest-api-$VERSION.jar" \
+            || { echo "::error::the package was published at $location, not where this job downloads it"; exit 1; }
+
       # the image is built from the delivered package, never from source
       - name: Download the delivered package
         run: |
@@ -164,12 +302,31 @@ jobs:
           docker build -t "$IMAGE:$VERSION" .
           docker save -o rest-api-image.tar "$IMAGE:$VERSION"
 
+      - uses: ./.github/actions/crane
+
+      # the digest of the manifest that crane pushes from this tarball, which is the digest the registry serves.
+      # Every job computes it with the same crane version.
+      - name: Record the image digest
+        id: image
+        run: |
+          digest=$(crane digest --tarball rest-api-image.tar)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          echo "$IMAGE:$VERSION: $digest"
+
       - uses: actions/upload-artifact@v7
         with:
           name: rest-api-image.tar
           path: rest-api-image.tar
           if-no-files-found: error
           retention-days: 1
+
+      - name: Issue the Image built credential
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          fields=$(jq -n --arg name "$IMAGE:$VERSION" --arg digest "$DIGEST" \
+            '{id: "urn:\($digest)", type: "DeployableImage", name: $name, digest: $digest}')
+          $PROVENANCE issue ImageBuiltCredential "$RUNNER_TEMP/package-published.json" "$fields"
 
       # the runner is long-lived, so do not leave the image in its Docker
       - name: Remove the local image
@@ -181,11 +338,50 @@ jobs:
     needs: build_image
     runs-on: [self-hosted, test]
     steps:
-      - run: echo "Test image"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rest-api-image.tar
+
+      - uses: ./.github/actions/crane
+
+      - name: Verify the Image built credential
+        id: image
+        run: |
+          digest=$(crane digest --tarball rest-api-image.tar)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          $PROVENANCE predecessor ImageBuiltCredential "$RUNNER_TEMP/image-built.json" "$digest"
+
+      # placeholder until the image tests exist: a report that names the image and the result
+      - name: Test image
+        id: test
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          jq -cnS --arg digest "$DIGEST" '{test: "placeholder", artifact: $digest, result: "Passed"}' >image-test-report.json
+          echo "sha256=$(sha256sum image-test-report.json | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-test-report.json
+          path: image-test-report.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Issue the Image tested credential
+        env:
+          REPORT_SHA256: ${{ steps.test.outputs.sha256 }}
+        run: |
+          $PROVENANCE issue ImageTestedCredential "$RUNNER_TEMP/image-built.json" \
+            "$(jq -n --arg report "sha256:$REPORT_SHA256" '{result: "Passed", reportDigest: $report}')"
 
   deliver_image:
     name: Deliver Image
-    needs: [build_package, build_image, test_image]
+    needs: [build_package, test_image]
     runs-on: [self-hosted, deliver]
     permissions:
       contents: read
@@ -193,33 +389,110 @@ jobs:
     env:
       VERSION: ${{ needs.build_package.outputs.version }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      CRANE_VERSION: v0.22.1
-      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
     steps:
-      # no checkout cleans this workspace, so remove what earlier runs left
-      - name: Empty the workspace
-        run: find . -mindepth 1 -delete
+      # the checkout also removes what earlier runs left in the workspace
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
 
       - uses: actions/download-artifact@v8
         with:
           name: rest-api-image.tar
 
       # crane pushes without Docker, which the deliver runner does not have
-      - name: Install crane
-        run: |
-          curl -fsSL -o crane.tar.gz \
-            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
-          echo "$CRANE_SHA256  crane.tar.gz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/crane"
-          tar xzf crane.tar.gz -C "$RUNNER_TEMP/crane" crane
-          echo "$RUNNER_TEMP/crane" >>"$GITHUB_PATH"
+      - uses: ./.github/actions/crane
 
+      - name: Verify the Image tested credential
+        id: image
+        run: |
+          digest=$(crane digest --tarball rest-api-image.tar)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          $PROVENANCE predecessor ImageTestedCredential "$RUNNER_TEMP/image-tested.json" "$digest"
+
+      # the registry must serve the digest that the Image built and Image tested credentials name
       - name: Publish to GitHub Container Registry
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           echo "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          crane push rest-api-image.tar "$IMAGE:$VERSION"
+          pushed=$(crane push rest-api-image.tar "$IMAGE:$VERSION")
+          served=$(crane digest "$IMAGE:$VERSION")
+          echo "pushed $pushed, the registry serves $served"
+          test "$pushed" = "$IMAGE@$DIGEST" && test "$served" = "$DIGEST" \
+            || { echo "::error::the registry does not serve the image as $DIGEST"; exit 1; }
+
+      - name: Issue the Image published credential
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          $PROVENANCE issue ImagePublishedCredential "$RUNNER_TEMP/image-tested.json" \
+            "$(jq -n --arg location "$IMAGE@$DIGEST" '{location: $location, registry: "https://ghcr.io"}')"
 
       # the runner is long-lived, so do not leave the login in its home
       - name: Log out
         if: always()
         run: crane auth logout ghcr.io || true
+
+  # the deploy gate: waits for a release approver's Image approved credential, verifies the whole chain, deploys the
+  # image by digest and attests the deployment
+  deploy:
+    name: Deploy
+    needs: [build_package, deliver_image]
+    runs-on: [self-hosted, deploy]
+    timeout-minutes: 250
+    env:
+      VERSION: ${{ needs.build_package.outputs.version }}
+      PROVENANCE_AWAIT_TIMEOUT: 14400
+      # the production cluster, set up on the deploy runner host by ../network. Its credentials may only read and patch
+      # this Deployment and read its ReplicaSets and pods.
+      KUBECONFIG: /etc/production/kubeconfig
+      NAMESPACE: production
+      DEPLOYMENT: rest-api
+      CONTAINER: rest-api
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      # the project agent shows the whole chain to the deploy gate only once the image is approved. The script checks
+      # every link, the order of the steps, the run, the artifacts and every issuer's role.
+      - name: Wait for the approval and verify the chain
+        id: chain
+        run: |
+          $PROVENANCE chain "$RUNNER_TEMP/chain.json"
+          jq '.[-1]' "$RUNNER_TEMP/chain.json" >"$RUNNER_TEMP/image-approved.json"
+          name=$(jq -r .credentialSubject.name "$RUNNER_TEMP/image-approved.json")
+          test "$name" = "$IMAGE:$VERSION" \
+            || { echo "::error::the chain is about $name, not $IMAGE:$VERSION"; exit 1; }
+          echo "digest=$(jq -r .credentialSubject.digest "$RUNNER_TEMP/image-approved.json")" >>"$GITHUB_OUTPUT"
+
+      # by digest, never by tag: a tag can move after the approval
+      - name: Deploy
+        env:
+          DIGEST: ${{ steps.chain.outputs.digest }}
+        run: |
+          kubectl -n "$NAMESPACE" set image "deployment/$DEPLOYMENT" "$CONTAINER=$IMAGE@$DIGEST"
+          kubectl -n "$NAMESPACE" rollout status "deployment/$DEPLOYMENT" --timeout=10m
+
+      # every container of the deployment's pods that are not shutting down must run the approved digest
+      - name: Check the running image
+        env:
+          DIGEST: ${{ steps.chain.outputs.digest }}
+        run: |
+          selector=$(kubectl -n "$NAMESPACE" get "deployment/$DEPLOYMENT" -o json \
+            | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+          images=$(kubectl -n "$NAMESPACE" get pods -l "$selector" -o json | jq -r --arg container "$CONTAINER" \
+            '.items[] | select(.metadata.deletionTimestamp == null) | .status.containerStatuses[]?
+              | select(.name == $container) | .imageID')
+          echo "running: ${images:-nothing}"
+          test -n "$images" || { echo "::error::no running $CONTAINER container in $NAMESPACE"; exit 1; }
+          if grep -v -- "@$DIGEST\$" <<<"$images"; then
+            echo "::error::a running $CONTAINER container is not $IMAGE@$DIGEST"
+            exit 1
+          fi
+
+      - name: Issue the Image deployed credential
+        run: |
+          $PROVENANCE issue ImageDeployedCredential "$RUNNER_TEMP/image-approved.json" '{"environment": "Production"}'
