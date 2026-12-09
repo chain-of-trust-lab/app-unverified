@@ -1,11 +1,10 @@
 # AGENTS.md
 
-This is the pipeline application for the master thesis "Enhancing Software Supply Chain Security Through Verifiable
-Identity Chains and Impersonation Prevention" at TU Berlin, with submission on 2027-02-22. This is a PoC, not
-production. The application exists only to give the pipeline something to build, test, deliver and deploy, so keep it
+Shared rules: read `../home/AGENTS.md` first.
+
+This is the thesis pipeline application. The application exists only to give the pipeline something to build, test, deliver and deploy, so keep it
 small. The thesis work is the pipeline around it.
 
-Thesis concept doc: https://claude.ai/artifact/8gPz6sHzu7X7pfbXykUAwY
 Infrastructure: `../network`, with its own `AGENTS.md`
 
 ## Stack
@@ -137,9 +136,7 @@ disagree with this table, follow the doc and fix the table.
 
 ## Rules
 
-- Never print, log or commit agent API keys, wallet keys, seeds or tokens.
-- Commit or push only when asked. `main` is the default branch. End commit messages with the attribution line your tool
-  specifies, if any.
+- `main` is the default branch.
 - Never trigger a workflow that uses the self-hosted runners with `pull_request` or `pull_request_target`. A fork's code
   would run on them.
 - Attack scenarios use benign payloads only, in private repositories or clearly labeled test namespaces.
