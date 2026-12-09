@@ -31,7 +31,7 @@ report with the result Passed.
 `usage` lists the commands. Beyond ACA-Py's proof check, it checks the signer, the type, `pipelineRun` including the
 workflow digest from git, the artifact digest, each issuer's role credential (from `ORGANIZATION_DID`, with `scope`
 equal to the repository URL) and every link digest. `ORGANIZATION_DID` is a repository variable and the trust anchor;
-the jobs fail if it is unset. The script has run only against a fake agent.
+the jobs fail if it is unset.
 
 `.github/workflows/agents.yml`, "Agent Check", runs only by hand. It checks on each runner host that the job reaches its
 own agent and that the agent has an active connection to the project agent.
