@@ -1,8 +1,7 @@
 name: Install crane
 description: Installs crane, pinned by version and sha256, into the job's temporary directory and puts it on the PATH
 
-# crane reads and pushes images without Docker, which only the build and deploy runners have. Every job that installs
-# it gets the same version, so the image digest it computes from a tarball is the one it pushes.
+# Every job that installs it gets the same version, so the image digest it computes from a tarball is the one it pushes.
 runs:
   using: composite
   steps:

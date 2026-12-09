@@ -1,37 +1,15 @@
 #!/usr/bin/env bash
-# Provenance credentials of the Delivery Pipeline (https://chain-of-trust-lab.github.io/contexts/provenance/v1).
-#
-# Every step asks the project agent for the credential its own step follows, verifies it, does its work, and then
-# offers the project agent its own credential, linked to the one it verified. The project controller decides what to
-# accept and what to show (github.com/chain-of-trust-lab/project-controller). This script runs on the runner host,
-# never in a container job: it calls the stage's own agent through /etc/agent/url and /etc/agent/admin-api-key.
-#
-#   provenance.sh await       <Type> <out.json> [<artifact digest>]   wait up to PROVENANCE_AWAIT_TIMEOUT for a
-#                                                                     credential that a person issues, then verify it
-#   provenance.sh predecessor <Type> <out.json> [<artifact digest>]   the same, waiting up to PROVENANCE_TIMEOUT
-#   provenance.sh chain       <out.json>                              Deploy Gate: wait for the approved chain and
-#                                                                     verify all of it, in order, into a JSON array
-#   provenance.sh issue       <Type> <predecessor.json> <fields> [<out.json>]
-#                                                                     build the next credential, offer it to the
-#                                                                     project agent and wait for its decision
-#   provenance.sh digest      <credential.json>                       sha256 of the RFC 8785 canonical JSON
-#
-# <Type> is a step credential type such as PackageBuiltCredential. <artifact digest> (sha256:<hex>) is the digest of
-# the artifact the job holds, which the credential must name. <fields> is a JSON object with the step's own fields:
-# for a build, the new artifact (id, type, name, digest) and its digests; otherwise result, reportDigest, location,
-# registry or environment. The artifact of any other step, the build inputs, step, previousCredential and
-# pipelineRun come from the predecessor and the run, so a job cannot get them wrong.
-#
-# Environment: ORGANIZATION_DID (the trust anchor: role credentials count only if this DID issued them) and the
-# GitHub Actions variables of the run. The agent key never reaches the log, the process list or a file outside
-# RUNNER_TEMP.
 set -euo pipefail
+shopt -s inherit_errexit
 
 readonly CONTEXTS=https://chain-of-trust-lab.github.io/contexts
 readonly AGENT_DIR=${PROVENANCE_AGENT_DIR:-/etc/agent}
 TIMEOUT=${PROVENANCE_TIMEOUT:-300}
 AWAIT_TIMEOUT=${PROVENANCE_AWAIT_TIMEOUT:-3600}
 INTERVAL=${PROVENANCE_POLL_INTERVAL:-15}
+# the project controller answers a request within one 30 second pass, so poll the exchange every 5 seconds for a minute
+readonly ANSWER_POLL=5
+readonly ANSWER_POLLS=$((60 / ANSWER_POLL))
 
 fail() {
   local line
@@ -40,7 +18,17 @@ fail() {
 }
 
 usage() {
-  sed -n '9,17p' "$0" | sed 's/^# \{0,1\}//' >&2
+  cat >&2 <<'EOF'
+  provenance.sh await       <Type> <out.json> [<artifact digest>]   wait up to PROVENANCE_AWAIT_TIMEOUT for a
+                                                                    credential that a person issues, then verify it
+  provenance.sh predecessor <Type> <out.json> [<artifact digest>]   the same, waiting up to PROVENANCE_TIMEOUT
+  provenance.sh chain       <out.json>                              Deploy Gate: wait for the approved chain and
+                                                                    verify all of it, in order, into a JSON array
+  provenance.sh issue       <Type> <predecessor.json> <fields> [<out.json>]
+                                                                    build the next credential, offer it to the
+                                                                    project agent and wait for its decision
+  provenance.sh digest      <credential.json>                       sha256 of the RFC 8785 canonical JSON
+EOF
   exit 2
 }
 
@@ -60,10 +48,6 @@ new_uuid() {
   if [ -r /proc/sys/kernel/random/uuid ]; then cat /proc/sys/kernel/random/uuid; else uuidgen | tr 'A-F' 'a-f'; fi
 }
 
-# --- the run ---------------------------------------------------------------------------------------------------------
-
-# pipelineRun as every credential of this run must name it. The workflow digest is the sha256 of the workflow file in
-# the commit that runs, read from git, so the workspace cannot change it.
 pipeline_run() {
   local var workflow commit digest
   for var in GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_WORKFLOW_REF GITHUB_WORKSPACE; do
@@ -94,9 +78,6 @@ organization() {
   echo "$ORGANIZATION_DID"
 }
 
-# --- the agent -------------------------------------------------------------------------------------------------------
-
-# the key goes into a header file that only this job can read, so it never shows up in a process list or the log
 open_agent() {
   [ -s "$AGENT_DIR/url" ] || fail "$AGENT_DIR/url is missing or empty: is this the runner host (not a container job)?"
   [ -r "$AGENT_DIR/admin-api-key" ] || fail "$AGENT_DIR/admin-api-key is not readable by $(id -un)"
@@ -107,7 +88,6 @@ open_agent() {
   (umask 077 && printf 'X-API-Key: %s\n' "$(cat "$AGENT_DIR/admin-api-key")" >"$WORK/headers")
 }
 
-# agent METHOD PATH: calls the admin API, with the request body on stdin for anything but GET and DELETE
 agent() {
   local method=$1 path=$2 status
   local args=(-sS --max-time 30 -H @"$WORK/headers" -X "$method" -o "$WORK/response" -w '%{http_code}')
@@ -129,7 +109,6 @@ own_did() {
   echo "did:sov:${did#did:sov:}"
 }
 
-# the newest active connection to the project agent, which ../network/04.bootstrap names "project"
 project_connection() {
   local connection
   connection=$(agent GET '/connections?alias=project' \
@@ -141,9 +120,7 @@ project_connection() {
   PROJECT_DID="did:sov:${PROJECT_DID#did:sov:}"
 }
 
-# --- the rules of provenance/v1 --------------------------------------------------------------------------------------
-
-# shellcheck disable=SC2016 # jq code, not shell
+# shellcheck disable=SC2016
 readonly JQ_RULES='
 def steps: {
   "SourceCommittedCredential":  {step: "commit",          role: "AuthorizedMaintainer", artifact: "SourceRevision"},
@@ -167,7 +144,6 @@ def artifact: .credentialSubject | {id, type: (.type | list | .[0]), name, diges
 def signer: (.proof | list | .[0].verificationMethod // "") | split("#")[0];
 def repository_of: sub(":[A-Za-z0-9_.-]+$"; "");
 
-# the errors of one provenance credential that should be of type $expected, against the role credentials $roles
 def check($expected; $roles):
   . as $c | step_type as $t | (.issuer | id_of) as $issuer | steps[$expected] as $rule | .credentialSubject as $s
   | if $t != $expected then "expected a \($expected), got \($t // (types | join(", ")))"
@@ -190,7 +166,6 @@ def check($expected; $roles):
         "\($t) \(.id): the location \($s.location) is not the image by its digest" else empty end)
     end;
 
-# the provenance credentials ordered along their previousCredential links, or null if they are not one line
 def ordered:
   . as $all | [$all[].id] as $ids
   | if ($ids | unique | length) != ($ids | length) then null
@@ -204,7 +179,6 @@ def ordered:
 def provenance: [.verifiableCredential | list | .[] | select(types | index("ProvenanceCredential"))];
 def roles: [.verifiableCredential | list | .[] | select(types | index("RoleCredential"))];
 
-# input: the verify-presentation record. Every error of the presentation against the expected types, in order.
 def presentation_errors($expected):
   .by_format.pres.dif as $vp
   | ($vp | roles) as $roles | ($vp | provenance | ordered) as $line
@@ -233,13 +207,8 @@ def presentation_errors($expected):
      else empty end);
 '
 
-# --- presentations ---------------------------------------------------------------------------------------------------
-
-# request TYPE: one present-proof v2 DIF request to the project agent, for TYPE credentials of this run plus the role
-# credentials of their issuers. Leaves the exchange id in EXCHANGE.
 request() {
-  local body
-  body=$(jq -cn --arg connection "$CONNECTION_ID" --arg type "$1" --arg run "$(jq -r .id <<<"$RUN")" \
+  jq -cn --arg connection "$CONNECTION_ID" --arg type "$1" --arg run "$(jq -r .id <<<"$RUN")" \
     --arg challenge "$(new_uuid)" --arg definition "$(new_uuid)" --arg contexts "$CONTEXTS" '{
       connection_id: $connection,
       auto_verify: false,
@@ -261,39 +230,35 @@ request() {
           }
         ]}
       }}
-    }')
-  EXCHANGE=$(agent POST /present-proof-2.0/send-request <<<"$body" | jq -r .pres_ex_id)
+    }' | agent POST /present-proof-2.0/send-request | jq -r .pres_ex_id
 }
 
-# receive TYPE EXPECTED-JSON DIGEST DEADLINE: requests until the project agent presents, verifies the presentation
-# and leaves the ordered provenance credentials in $WORK/line.json
 receive() {
-  local type=$1 expected=$2 digest=$3 deadline=$4 record state reason="" errors
+  local type=$1 expected=$2 digest=$3 deadline=$4 exchange record state reason="" errors line
   local announced=0
   while :; do
-    request "$type"
+    exchange=$(request "$type")
     state=request-sent
-    # the controller answers within one pass (30 s by default)
-    for _ in $(seq 1 12); do
-      sleep 5
-      record=$(agent GET "/present-proof-2.0/records/$EXCHANGE")
+    for _ in $(seq 1 "$ANSWER_POLLS"); do
+      sleep "$ANSWER_POLL"
+      record=$(agent GET "/present-proof-2.0/records/$exchange")
       state=$(jq -r .state <<<"$record")
       case $state in presentation-received | done | abandoned) break ;; esac
     done
     case $state in
-      presentation-received) record=$(agent POST "/present-proof-2.0/records/$EXCHANGE/verify-presentation" <<<'{}') ;;
-      done) ;; # the agent verified it by itself (auto_verify); the record holds the result
+      presentation-received) record=$(agent POST "/present-proof-2.0/records/$exchange/verify-presentation" <<<'{}') ;;
+      done) ;;
       abandoned) reason=$(jq -r '.error_msg // "no reason given"' <<<"$record") ;;
       *) reason="no answer from the project agent (exchange $state)" ;;
     esac
     case $state in
       presentation-received | done) break ;;
     esac
-    agent DELETE "/present-proof-2.0/records/$EXCHANGE" >/dev/null
+    agent DELETE "/present-proof-2.0/records/$exchange" >/dev/null
     if [ "$(date +%s)" -ge "$deadline" ]; then
       fail "no $type for this run from the project agent: $reason"
     fi
-    if [ $announced = 0 ] || [ $((announced % 10)) = 0 ]; then echo "waiting for $type: $reason"; fi
+    if [ $announced = 0 ] || [ $((announced % 10)) = 0 ]; then echo "waiting for $type: $reason" >&2; fi
     announced=$((announced + 1))
     sleep "$INTERVAL"
   done
@@ -302,26 +267,24 @@ receive() {
   errors=$(jq -r --argjson run "$RUN" --arg org "$ORG" --arg project "$PROJECT_DID" --arg sha "$GITHUB_SHA" \
     --arg digest "$digest" --argjson expected "$expected" \
     "$JQ_RULES presentation_errors(\$expected)" "$WORK/record.json")
-  [ -z "$errors" ] || fail "rejected the presentation of exchange $EXCHANGE:
+  [ -z "$errors" ] || fail "rejected the presentation of exchange $exchange:
 $errors"
-  jq "$JQ_RULES .by_format.pres.dif | provenance | ordered" "$WORK/record.json" >"$WORK/line.json"
+  line=$(jq "$JQ_RULES .by_format.pres.dif | provenance | ordered" "$WORK/record.json")
 
-  # every link: previousCredential names the credential before it by id and digest
   local i count previous link
-  count=$(jq length "$WORK/line.json")
+  count=$(jq length <<<"$line")
   for ((i = 1; i < count; i++)); do
-    jq ".[$((i - 1))]" "$WORK/line.json" >"$WORK/previous.json"
+    jq ".[$((i - 1))]" <<<"$line" >"$WORK/previous.json"
     previous=$(credential_digest "$WORK/previous.json")
-    link=$(jq -r ".[$i].credentialSubject.previousCredential.credentialDigest" "$WORK/line.json")
+    link=$(jq -r ".[$i].credentialSubject.previousCredential.credentialDigest" <<<"$line")
     [ "$link" = "$previous" ] \
-      || fail "$(jq -r ".[$i].id" "$WORK/line.json"): previousCredential.credentialDigest $link is not the digest $previous of $(jq -r ".[$((i - 1))].id" "$WORK/line.json")"
+      || fail "$(jq -r ".[$i].id" <<<"$line"): previousCredential.credentialDigest $link is not the digest $previous of $(jq -r ".[$((i - 1))].id" <<<"$line")"
   done
+  printf '%s\n' "$line"
 }
 
-# --- commands --------------------------------------------------------------------------------------------------------
-
 cmd_predecessor() {
-  local type=$1 out=$2 digest=${3:-} timeout=$4
+  local type=$1 out=$2 digest=${3:-} timeout=$4 line
   [[ $digest == "" || $digest =~ ^sha(1:[0-9a-f]{40}|256:[0-9a-f]{64})$ ]] || fail "'$digest' is not a sha256:<hex> digest"
   jq -e --arg t "$type" "$JQ_RULES steps[\$t] != null" -n >/dev/null || fail "unknown credential type $type"
   ORG=$(organization)
@@ -329,8 +292,8 @@ cmd_predecessor() {
   open_agent
   project_connection
   echo "requesting the $type of $(jq -r .id <<<"$RUN") from the project agent $PROJECT_DID"
-  receive "$type" "[\"$type\"]" "$digest" $(($(date +%s) + timeout))
-  jq '.[0]' "$WORK/line.json" >"$out"
+  line=$(receive "$type" "[\"$type\"]" "$digest" $(($(date +%s) + timeout)))
+  jq '.[0]' <<<"$line" >"$out"
   echo "::group::$type $(jq -r .id "$out") (verified)"
   cat "$out"
   echo "::endgroup::"
@@ -338,14 +301,14 @@ cmd_predecessor() {
 }
 
 cmd_chain() {
-  local out=$1
+  local out=$1 line
   ORG=$(organization)
   RUN=$(pipeline_run)
   open_agent
   project_connection
   echo "requesting the chain of $(jq -r .id <<<"$RUN") from the project agent $PROJECT_DID, once the image is approved"
-  receive ProvenanceCredential "$(jq -cn "$JQ_RULES chain_types")" "" $(($(date +%s) + AWAIT_TIMEOUT))
-  cp "$WORK/line.json" "$out"
+  line=$(receive ProvenanceCredential "$(jq -cn "$JQ_RULES chain_types")" "" $(($(date +%s) + AWAIT_TIMEOUT)))
+  printf '%s\n' "$line" >"$out"
   echo "::group::the chain (verified)"
   cat "$out"
   echo "::endgroup::"
@@ -412,7 +375,6 @@ $errors"
   EXCHANGE=$(agent POST /issue-credential-2.0/send-offer <<<"$body" | jq -r .cred_ex_id)
   echo "offered $type $id to the project agent $PROJECT_DID (exchange $EXCHANGE)"
 
-  # done: the project controller accepted it and stored the signed credential. abandoned: it sent a problem report.
   local deadline=$(($(date +%s) + TIMEOUT))
   while :; do
     sleep 5
