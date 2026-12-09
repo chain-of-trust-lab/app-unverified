@@ -2,10 +2,8 @@
 
 Shared rules: read `../home/AGENTS.md` first.
 
-This is the thesis pipeline application. The application exists only to give the pipeline something to build, test, deliver and deploy, so keep it
-small. The thesis work is the pipeline around it.
-
-Infrastructure: `../network`, with its own `AGENTS.md`
+This is the thesis pipeline application. The application exists only to give the pipeline something to build, test,
+deliver and deploy, so keep it small. The thesis work is the pipeline around it.
 
 ## Stack
 
@@ -25,50 +23,22 @@ Both are under the `chain-of-trust-lab` organization.
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, and the health check.
 
-`.github/workflows/pipeline.yml`, named "Delivery Pipeline", runs nine jobs in a chain. The table in
-[Pipeline](#pipeline) lists them. Each job runs on its stage's self-hosted runner, which is `build`, `test`, `deliver`
-or `deploy`, so the jobs of a stage share one machine. Build Package runs in a `gradle:9.9.1-jdk25` container pinned by
-digest. It passes the runner's Gradle limits on the command line and keeps the Gradle home inside the container. The
-test jobs are placeholders. Each writes a small report that names the artifact, with the result Passed.
+`.github/workflows/pipeline.yml`, named "Delivery Pipeline", runs the jobs in [Pipeline](#pipeline). Each job runs on
+its stage's self-hosted runner, so the jobs of a stage share one machine. The test jobs are placeholders that write a
+report with the result Passed.
 
-Every job except Build Package verifies its predecessor credential and issues its own credential through
-`.github/provenance/provenance.sh`, which uses bash, curl and jq. The script has these commands:
+`.github/provenance/provenance.sh` (bash, curl, jq) verifies each job's predecessor credential and issues its own; its
+`usage` lists the commands. Beyond ACA-Py's proof check, it checks the signer, the type, `pipelineRun` including the
+workflow digest from git, the artifact digest, each issuer's role credential (from `ORGANIZATION_DID`, with `scope`
+equal to the repository URL) and every link digest. `ORGANIZATION_DID` is a repository variable and the trust anchor;
+the jobs fail if it is unset. The script has run only against a fake agent.
 
-- `await` and `predecessor` request the run's last credential from the project agent and verify it.
-- `chain` does the same for the whole chain at the deploy gate.
-- `issue` builds the next credential and offers it. It takes the artifact, the inputs, `previousCredential` and
-  `pipelineRun` from the predecessor and the run.
+`.github/workflows/agents.yml`, "Agent Check", runs only by hand. It checks on each runner host that the job reaches its
+own agent and that the agent has an active connection to the project agent.
 
-The project controller, `github.com/chain-of-trust-lab/project-controller`, decides what the project agent accepts and
-shows. The script checks the following:
-
-- ACA-Py verified the presentation.
-- The project agent's DID signed the presentation.
-- The credential has the expected type.
-- The credential is of this run. The script compares `pipelineRun`, including the workflow digest it reads from git.
-- The artifact digest equals the digest the job holds.
-- Each issuer's role credential comes from `ORGANIZATION_DID` and has a `scope` equal to the repository URL.
-- Every link digest matches.
-
-`ORGANIZATION_DID` is a repository variable and the trust anchor. The jobs fail if it is unset. The script has run only
-against a fake agent.
-
-`.github/workflows/agents.yml`, named "Agent Check", runs only when started by hand. On each runner host, it checks that
-the job reaches its own agent through `/etc/agent/url` and `/etc/agent/admin-api-key`. It also checks that the agent
-has an active connection to the project agent.
-
-Deliver Package uploads the built jar to GitHub Packages with `curl` and reads it back, so the published file is the
-built one. Build Image downloads the jar from there, checks its digest and builds the image. The image digest is the
-manifest digest that `crane digest --tarball` computes from the `docker save` tarball. Build Image, Test Image and
-Deliver Image compute it with the same pinned crane, `.github/actions/crane`. Deliver Image checks that `crane push` and
-the registry give the same digest. Deliver Image pushes the image because the `deliver` runner has no Docker. A version
-can be published only once, so re-running the workflow for the same commit fails at Deliver Package. A re-run is also a
-new run attempt, which needs a new Source committed credential.
-
-Deploy waits up to 4 hours for the Image approved credential and verifies the whole chain. It then runs
-`kubectl set image` by digest on Deployment `rest-api`, with container `rest-api`, namespace `production` and the
-kubeconfig `/etc/production/kubeconfig` on the deploy runner. It waits for the rollout and checks that every running
-pod has the approved digest. Only then does it issue Image deployed.
+The image digest is the manifest digest that `crane digest --tarball` computes from the `docker save` tarball, with the
+same pinned crane (`.github/actions/crane`) in Build Image, Test Image and Deliver Image. Deliver Image pushes the image
+because the `deliver` runner has no Docker, and checks that `crane push` and the registry give the same digest.
 
 Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache. Nobody has
 tested this across machines or operating systems.
@@ -131,17 +101,14 @@ These are not done yet:
 - Real tests.
 - A check of `/app/app.jar` in the image.
 
-The doc is the source of truth for credential contents, credential types and the attack scenarios A1-A12. If they
-disagree with this table, follow the doc and fix the table.
+If the doc disagrees with this table, follow the doc and fix the table.
 
 ## Rules
 
-- `main` is the default branch.
 - Never trigger a workflow that uses the self-hosted runners with `pull_request` or `pull_request_target`. A fork's code
   would run on them.
 - Attack scenarios use benign payloads only, in private repositories or clearly labeled test namespaces.
-- Check pipeline changes against A1-A12, and keep the doc's system design and "PoC limitations" consistent with this
-  repository.
+- Pipeline changes update the doc's system design and "PoC limitations".
 
 ## Things that are easy to break
 
@@ -149,6 +116,8 @@ disagree with this table, follow the doc and fix the table.
   builds of one commit breaks the digest checks and the evaluation's false rejection rate. Compare the SHA-256 of two
   clean builds after you change the build. `build.gradle.kts` removes the SBOM's `serialNumber` and `timestamp` for
   this reason.
+- **Every pipeline run needs a new commit.** A version can be published only once, so a re-run fails at Deliver
+  Package. A re-run is also a new run attempt, which needs a new Source committed credential.
 - **The version does not show uncommitted changes.** A build with local changes gets the same version as its commit, so
   build published packages only from a clean checkout.
 - **The SBOM is not an exact list of the jar's libraries.** It covers `runtimeClasspath`, so it includes Spring Boot
