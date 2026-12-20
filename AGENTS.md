@@ -23,7 +23,7 @@ Both are under the `chain-of-trust-lab` organization.
 
 The application has one endpoint, `GET /greeting`, for the image smoke test, and the health check.
 
-`.github/workflows/pipeline.yml`, named "Delivery Pipeline", runs the jobs in [Pipeline](#pipeline). Each job runs on
+`.github/workflows/pipeline.yml`, named "Delivery Pipeline", runs the jobs described in [Pipeline](#pipeline). Each job runs on
 its stage's self-hosted runner, so the jobs of a stage share one machine. The test jobs are placeholders that write a
 report with the result Passed.
 
@@ -73,38 +73,20 @@ Do not regenerate the pins to get past a verification failure without finding ou
 
 ## Pipeline
 
-Each step verifies, then does its work, then attests. A step that issues a credential links it to the previous
-credential by hash and to its artifact by digest. A stage receives only its predecessor's credential and the Chain of
-Authority of that credential's issuer.
+`.github/workflows/pipeline.yml` is the only list of the jobs, their stages and their order. Each job verifies its
+predecessor's credential, does its work, then issues its own credential, linked to the predecessor by hash and to its
+artifact by digest. Look up the rest in these places, and do not copy it here:
 
-| Stage (runner label) | Job                                  | Verifies first                                  | Issues                                                        |
-|----------------------|--------------------------------------|-------------------------------------------------|---------------------------------------------------------------|
-| Outside the pipeline | `maintainer-attestor`                | The run builds the maintainer's commit          | Source committed                                              |
-| `build`              | Verify Source                        | Source committed for this run and commit (waits up to 1 hour) |                                                 |
-| `build`              | Build Package (container)            |                                                 |                                                               |
-| `build`              | Attest Package                       | Source committed, jar and unit-test report digests | Package built: commit, SBOM, unit-test report and jar digests |
-| `test`               | Test Package (placeholder)           | Package built, jar digest                       | Package tested                                                |
-| `publish`            | Publish Package                      | Package tested, jar digest                      | Package published                                             |
-| `build`              | Build Image                          | Package published, its location, jar digest     | Image built                                                   |
-| `test`               | Test Image (placeholder)             | Image built, image digest                       | Image tested                                                  |
-| `publish`            | Publish Image                        | Image tested, image digest                      | Image published                                               |
-| Outside the pipeline | `gatekeeper-attestor`                | Image published                                 | Image approved                                                |
-| `deploy`             | Deploy                               | Verifiable identity chain, once approved (waits up to 4 hours) | Image deployed (Production)                                   |
-
-People issue the two credentials outside the pipeline: the Authorized Maintainer with
-`github.com/chain-of-trust-lab/maintainer-attestor` from the maintainer agent, and the Gatekeeper with
-`github.com/chain-of-trust-lab/gatekeeper-attestor` from the gatekeeper agent. A push to `main` starts a run, and
-Verify Source waits for the Source committed credential. The maintainer then runs maintainer-attestor with the run id
-and the pushed commit. Once Publish Image is done, the Gatekeeper runs gatekeeper-attestor with the same run id while
-Deploy waits. Each attestor's README has its command.
+- Credential types, their contents and the order of the chain: the thesis concept doc, linked from `../home/AGENTS.md`.
+- How people issue Source committed and Image approved while a run waits: `../network/readme.md`, section "Running
+  the pipeline with 07.attestor".
+- How to check a finished run's chain: `../network/AGENTS.md`, the Postman command under Commands.
 
 These are not done yet:
 
 - Revocation and policy checks at the Deploy stage.
 - Real tests.
 - A check of `/app/app.jar` in the image.
-
-If the doc disagrees with this table, follow the doc and fix the table.
 
 ## Rules
 
