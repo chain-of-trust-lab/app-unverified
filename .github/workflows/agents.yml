@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [build, test, deliver, deploy]
+        stage: [build, test, publish, deploy]
     steps:
       - name: Check the agent files
         run: |
@@ -37,8 +37,8 @@ jobs:
           test -n "$did" || { echo "::error::agent has no public DID"; exit 1; }
           echo "public DID: did:sov:$did"
 
-          connection=$(agent '/connections?alias=project' | jq -c '[.results[] | select(.state == "active" or .state == "completed")] | max_by(.created_at)')
-          test "$connection" != null || { echo "::error::no active connection to the project agent (run ../network/04.bootstrap)"; exit 1; }
+          connection=$(agent '/connections?alias=repository' | jq -c '[.results[] | select(.state == "active" or .state == "completed")] | max_by(.created_at)')
+          test "$connection" != null || { echo "::error::no active connection to the repository agent (run ../network/04.bootstrap)"; exit 1; }
           jq -e '.their_public_did // "" | test("^did:sov:[1-9A-HJ-NP-Za-km-z]{21,22}$")' <<<"$connection" >/dev/null \
-            || { echo "::error::the project connection does not show the project agent's public DID"; exit 1; }
-          echo "project connection: $(jq -r '.connection_id' <<<"$connection") to $(jq -r '.their_public_did' <<<"$connection")"
+            || { echo "::error::the repository connection does not show the repository agent's public DID"; exit 1; }
+          echo "repository connection: $(jq -r '.connection_id' <<<"$connection") to $(jq -r '.their_public_did' <<<"$connection")"

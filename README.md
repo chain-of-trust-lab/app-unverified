@@ -1,6 +1,6 @@
 # rest-api
 
-rest-api is a Kotlin and Spring Boot application that demonstrates a verifiable identity chain in a CI/CD pipeline. It
+rest-api is a Kotlin and Spring Boot application that demonstrates a Verifiable identity chain in a CI/CD pipeline. It
 is a proof of concept for the master thesis "Enhancing Software Supply Chain Security Through Verifiable Identity Chains
 and Impersonation Prevention" at TU Berlin.
 

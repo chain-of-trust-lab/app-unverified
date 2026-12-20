@@ -3,7 +3,7 @@
 Shared rules: read `../home/AGENTS.md` first.
 
 This is the thesis pipeline application. The application exists only to give the pipeline something to build, test,
-deliver and deploy, so keep it small. The thesis work is the pipeline around it.
+publish and deploy, so keep it small. The thesis work is the pipeline around it.
 
 ## Stack
 
@@ -29,16 +29,18 @@ report with the result Passed.
 
 `.github/provenance/provenance.sh` (bash, curl, jq) verifies each job's predecessor credential and issues its own; its
 `usage` lists the commands. Beyond ACA-Py's proof check, it checks the signer, the type, `pipelineRun` including the
-workflow digest from git, the artifact digest, each issuer's role credential (from `ORGANIZATION_DID`, with `scope`
-equal to the repository URL) and every link digest. `ORGANIZATION_DID` is a repository variable and the trust anchor;
+workflow digest from git, the artifact digest, the Chain of Authority and every link digest. The Chain of Authority is
+the repository agent's Release Custodian credential from `ORGANIZATION_DID` and, for each issuer, both of its role
+credentials: the organization's, which names no repository, and the repository agent's, with `scope` equal to the
+repository URL. Each role credential must be signed by its issuer. `ORGANIZATION_DID` is a repository variable and the trust anchor;
 the jobs fail if it is unset.
 
 `.github/workflows/agents.yml`, "Agent Check", runs only by hand. It checks on each runner host that the job reaches its
-own agent and that the agent has an active connection to the project agent.
+own agent and that the agent has an active connection to the repository agent.
 
 The image digest is the manifest digest that `crane digest --tarball` computes from the `docker save` tarball, with the
-same pinned crane (`.github/actions/crane`) in Build Image, Test Image and Deliver Image. Deliver Image pushes the image
-because the `deliver` runner has no Docker, and checks that `crane push` and the registry give the same digest.
+same pinned crane (`.github/actions/crane`) in Build Image, Test Image and Publish Image. Publish Image pushes the image
+because the `publish` runner has no Docker, and checks that `crane push` and the registry give the same digest.
 
 Clean builds of one commit give the same jar digest on one machine, including from an empty Gradle cache. Nobody has
 tested this across machines or operating systems.
@@ -57,7 +59,7 @@ Gradle needs a JDK on the host to start. It then compiles and tests with any Tem
 downloads one if none is installed. Gradle does not check the exact version, so two builds on different JDK updates may
 differ.
 
-The pipeline builds the image from the jar delivered to the package registry, never from source. It downloads the jar,
+The pipeline builds the image from the jar published to the package registry, never from source. It downloads the jar,
 checks its digest and saves it as `rest-api.jar` before it runs `docker build`.
 
 After you change a dependency or plugin, update the pins and review what changed:
@@ -72,8 +74,8 @@ Do not regenerate the pins to get past a verification failure without finding ou
 ## Pipeline
 
 Each step verifies, then does its work, then attests. A step that issues a credential links it to the previous
-credential by hash and to its artifact by digest. A stage receives only its predecessor's credential and the role
-credential of that credential's issuer.
+credential by hash and to its artifact by digest. A stage receives only its predecessor's credential and the Chain of
+Authority of that credential's issuer.
 
 | Stage (runner label) | Job                                  | Verifies first                                  | Issues                                                        |
 |----------------------|--------------------------------------|-------------------------------------------------|---------------------------------------------------------------|
@@ -82,22 +84,22 @@ credential of that credential's issuer.
 | `build`              | Build Package (container)            |                                                 |                                                               |
 | `build`              | Attest Package                       | Source committed, jar and unit-test report digests | Package built: commit, SBOM, unit-test report and jar digests |
 | `test`               | Test Package (placeholder)           | Package built, jar digest                       | Package tested                                                |
-| `deliver`            | Deliver Package                      | Package tested, jar digest                      | Package published                                             |
+| `publish`            | Publish Package                      | Package tested, jar digest                      | Package published                                             |
 | `build`              | Build Image                          | Package published, its location, jar digest     | Image built                                                   |
 | `test`               | Test Image (placeholder)             | Image built, image digest                       | Image tested                                                  |
-| `deliver`            | Deliver Image                        | Image tested, image digest                      | Image published                                               |
+| `publish`            | Publish Image                        | Image tested, image digest                      | Image published                                               |
 | Outside the pipeline | `attestor approve`                   | Image published                                 | Image approved                                                |
-| `deploy`             | Deploy                               | Full chain, once approved (waits up to 4 hours) | Image deployed (Production)                                   |
+| `deploy`             | Deploy                               | Verifiable identity chain, once approved (waits up to 4 hours) | Image deployed (Production)                                   |
 
 People issue the two credentials outside the pipeline with `github.com/chain-of-trust-lab/attestor`, from the
-maintainer and approver agents. A push to `main` starts a run, and Verify Source waits for the Source committed
-credential. The maintainer then runs `attestor source-committed` with the run id and the pushed commit. Once Deliver
-Image is done, the release approver runs `attestor approve` with the same run id while Deploy waits. The attestor's
+maintainer and gatekeeper agents. A push to `main` starts a run, and Verify Source waits for the Source committed
+credential. The maintainer then runs `attestor source-committed` with the run id and the pushed commit. Once Publish
+Image is done, the Gatekeeper runs `attestor approve` with the same run id while Deploy waits. The attestor's
 README has the commands.
 
 These are not done yet:
 
-- Revocation and policy checks at the deploy gate.
+- Revocation and policy checks at the Deploy stage.
 - Real tests.
 - A check of `/app/app.jar` in the image.
 
@@ -116,7 +118,7 @@ If the doc disagrees with this table, follow the doc and fix the table.
   builds of one commit breaks the digest checks and the evaluation's false rejection rate. Compare the SHA-256 of two
   clean builds after you change the build. `build.gradle.kts` removes the SBOM's `serialNumber` and `timestamp` for
   this reason.
-- **Every pipeline run needs a new commit.** A version can be published only once, so a re-run fails at Deliver
+- **Every pipeline run needs a new commit.** A version can be published only once, so a re-run fails at Publish
   Package. A re-run is also a new run attempt, which needs a new Source committed credential.
 - **The version does not show uncommitted changes.** A build with local changes gets the same version as its commit, so
   build published packages only from a clean checkout.
@@ -142,7 +144,7 @@ If the doc disagrees with this table, follow the doc and fix the table.
   secrets.
 - **Each runner reaches only its own agent, over the private IP.** A runner cannot reach `<agent>.agents.goyes.info`.
 - **Docker exists only on `build` and `deploy`.** The `build` and `test` runners have Gradle limits, which are no
-  daemon, a 1 GB heap and one worker on a `t3.small`. The network project's setup scripts install no JDK, so a Gradle
+  daemon, a 1 GB heap and one worker on a `t3.small`. The network repo's setup scripts install no JDK, so a Gradle
   job must provide one.
 - **Runners are long-lived.** One job can affect the next, so do not trust Gradle caches or files left in the workspace
   as evidence.

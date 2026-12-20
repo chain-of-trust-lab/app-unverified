@@ -7,7 +7,7 @@ readonly AGENT_DIR=${PROVENANCE_AGENT_DIR:-/etc/agent}
 TIMEOUT=${PROVENANCE_TIMEOUT:-300}
 AWAIT_TIMEOUT=${PROVENANCE_AWAIT_TIMEOUT:-3600}
 INTERVAL=${PROVENANCE_POLL_INTERVAL:-15}
-# the project controller answers a request within one 30 second pass, so poll the exchange every 5 seconds for a minute
+# the repository controller answers a request within one 30 second pass, so poll the exchange every 5 seconds for a minute
 readonly ANSWER_POLL=5
 readonly ANSWER_POLLS=$((60 / ANSWER_POLL))
 
@@ -22,11 +22,12 @@ usage() {
   provenance.sh await       <Type> <out.json> [<artifact digest>]   wait up to PROVENANCE_AWAIT_TIMEOUT for a
                                                                     credential that a person issues, then verify it
   provenance.sh predecessor <Type> <out.json> [<artifact digest>]   the same, waiting up to PROVENANCE_TIMEOUT
-  provenance.sh chain       <out.json>                              Deploy Gate: wait for the approved chain and
-                                                                    verify all of it, in order, into a JSON array
+  provenance.sh chain       <out.json>                              Deploy stage: wait for the approved Chain of
+                                                                    Provenance and verify all of it, in order, into
+                                                                    a JSON array
   provenance.sh issue       <Type> <predecessor.json> <fields> [<out.json>]
                                                                     build the next credential, offer it to the
-                                                                    project agent and wait for its decision
+                                                                    repository agent and wait for its decision
   provenance.sh digest      <credential.json>                       sha256 of the RFC 8785 canonical JSON
 EOF
   exit 2
@@ -109,15 +110,15 @@ own_did() {
   echo "did:sov:${did#did:sov:}"
 }
 
-project_connection() {
+repository_connection() {
   local connection
-  connection=$(agent GET '/connections?alias=project' \
+  connection=$(agent GET '/connections?alias=repository' \
     | jq -c '[.results[] | select(.state == "active" or .state == "completed")] | max_by(.created_at) // empty')
-  [ -n "$connection" ] || fail "the agent has no active connection to the project agent (run ../network/04.bootstrap)"
+  [ -n "$connection" ] || fail "the agent has no active connection to the repository agent (run ../network/04.bootstrap)"
   CONNECTION_ID=$(jq -r .connection_id <<<"$connection")
-  PROJECT_DID=$(jq -r '.their_public_did // empty' <<<"$connection")
-  [ -n "$PROJECT_DID" ] || fail "the project connection does not show the project agent's public DID"
-  PROJECT_DID="did:sov:${PROJECT_DID#did:sov:}"
+  REPOSITORY_DID=$(jq -r '.their_public_did // empty' <<<"$connection")
+  [ -n "$REPOSITORY_DID" ] || fail "the repository connection does not show the repository agent's public DID"
+  REPOSITORY_DID="did:sov:${REPOSITORY_DID#did:sov:}"
 }
 
 # shellcheck disable=SC2016
@@ -126,12 +127,12 @@ def steps: {
   "SourceCommittedCredential":  {step: "commit",          role: "AuthorizedMaintainer", artifact: "SourceRevision"},
   "PackageBuiltCredential":     {step: "build-package",   role: "Builder",         artifact: "Package",         follows: "SourceCommittedCredential",  build: true},
   "PackageTestedCredential":    {step: "test-package",    role: "Tester",          artifact: "Package",         follows: "PackageBuiltCredential"},
-  "PackagePublishedCredential": {step: "deliver-package", role: "Publisher",       artifact: "Package",         follows: "PackageTestedCredential"},
+  "PackagePublishedCredential": {step: "publish-package", role: "Publisher",       artifact: "Package",         follows: "PackageTestedCredential"},
   "ImageBuiltCredential":       {step: "build-image",     role: "Builder",         artifact: "DeployableImage", follows: "PackagePublishedCredential", build: true},
   "ImageTestedCredential":      {step: "test-image",      role: "Tester",          artifact: "DeployableImage", follows: "ImageBuiltCredential"},
-  "ImagePublishedCredential":   {step: "deliver-image",   role: "Publisher",       artifact: "DeployableImage", follows: "ImageTestedCredential"},
-  "ImageApprovedCredential":    {step: "approve",         role: "ReleaseApprover", artifact: "DeployableImage", follows: "ImagePublishedCredential"},
-  "ImageDeployedCredential":    {step: "deploy",          role: "DeployGate",      artifact: "DeployableImage", follows: "ImageApprovedCredential"}
+  "ImagePublishedCredential":   {step: "publish-image",   role: "Publisher",       artifact: "DeployableImage", follows: "ImageTestedCredential"},
+  "ImageApprovedCredential":    {step: "approve",         role: "Gatekeeper",      artifact: "DeployableImage", follows: "ImagePublishedCredential"},
+  "ImageDeployedCredential":    {step: "deploy",          role: "Deployer",        artifact: "DeployableImage", follows: "ImageApprovedCredential"}
 };
 def chain_types: ["SourceCommittedCredential", "PackageBuiltCredential", "PackageTestedCredential",
   "PackagePublishedCredential", "ImageBuiltCredential", "ImageTestedCredential", "ImagePublishedCredential",
@@ -144,6 +145,12 @@ def artifact: .credentialSubject | {id, type: (.type | list | .[0]), name, diges
 def signer: (.proof | list | .[0].verificationMethod // "") | split("#")[0];
 def repository_of: sub(":[A-Za-z0-9_.-]+$"; "");
 
+# one role credential of the Chain of Authority: signed by its issuer, about the holder, for the role, and with the
+# scope, which is null for the credential from the organization to an actor
+def holds_role($roles; $holder; $role; $issuer; $scope):
+  any($roles[]; (.issuer | id_of) == $issuer and signer == $issuer and .credentialSubject.id == $holder
+    and .credentialSubject.role == $role and .credentialSubject.scope == $scope);
+
 def check($expected; $roles):
   . as $c | step_type as $t | (.issuer | id_of) as $issuer | steps[$expected] as $rule | .credentialSubject as $s
   | if $t != $expected then "expected a \($expected), got \($t // (types | join(", ")))"
@@ -152,9 +159,11 @@ def check($expected; $roles):
         "\($t) \(.id) names another pipeline run: \($s.pipelineRun | tojson), this run is \($run | tojson)" else empty end),
       (if (artifact.type) != $rule.artifact then "\($t) \(.id) is about a \(artifact.type), not a \($rule.artifact)" else empty end),
       (if signer != $issuer then "\($t) \(.id) is signed by \(signer), not by its issuer \($issuer)" else empty end),
-      (if any($roles[]; (.issuer | id_of) == $org and .credentialSubject.id == $issuer
-            and .credentialSubject.role == $rule.role and .credentialSubject.scope == $run.repository) | not
-       then "\($t) \(.id): the presentation holds no \($rule.role) role credential from \($org) for its issuer \($issuer) with scope \($run.repository)"
+      (if holds_role($roles; $issuer; $rule.role; $org; null) | not
+       then "\($t) \(.id): the presentation holds no \($rule.role) role credential from the organization \($org) for its issuer \($issuer) that names no repository"
+       else empty end),
+      (if holds_role($roles; $issuer; $rule.role; $repository; $run.repository) | not
+       then "\($t) \(.id): the presentation holds no \($rule.role) role credential from the repository \($repository) for its issuer \($issuer) with scope \($run.repository)"
        else empty end),
       (if $t == "SourceCommittedCredential" and ($s.id != "urn:git:sha1:\($sha)" or $s.name != $run.repository) then
         "\($t) \(.id) is about \($s.id) in \($s.name), not this commit urn:git:sha1:\($sha) in \($run.repository)" else empty end),
@@ -183,8 +192,11 @@ def presentation_errors($expected):
   .by_format.pres.dif as $vp
   | ($vp | roles) as $roles | ($vp | provenance | ordered) as $line
   | (if .verified != "true" then "ACA-Py did not verify the presentation (verified: \(.verified))" else empty end),
-    (if ($vp | signer) != $project then
-      "the presentation is signed by \($vp | signer), not by the project agent \($project)" else empty end),
+    (if ($vp | signer) != $repository then
+      "the presentation is signed by \($vp | signer), not by the repository agent \($repository)" else empty end),
+    (if holds_role($roles; $repository; "ReleaseCustodian"; $org; $run.repository) | not then
+      "the presentation holds no ReleaseCustodian role credential from the organization \($org) for the repository agent \($repository) with scope \($run.repository)"
+     else empty end),
     (if $line == null then "the presentation does not hold one linked chain of provenance credentials"
      elif ($line | length) != ($expected | length) then
        "expected \($expected | join(", ")), got \($line | map(step_type // "?") | join(", "))"
@@ -222,7 +234,7 @@ request() {
             schema: [{uri: "\($contexts)/provenance/v1#\($type)"}],
             constraints: {fields: [{path: ["$.credentialSubject.pipelineRun.id"], filter: {const: $run}}]}
           },
-          # ACA-Py 1.6.2 cannot answer a descriptor without constraints.fields, so project-controller refuses one
+          # ACA-Py 1.6.2 cannot answer a descriptor without constraints.fields, so repository-controller refuses one
           {
             id: "roles",
             schema: [{uri: "\($contexts)/role/v1#RoleCredential"}],
@@ -249,14 +261,14 @@ receive() {
       presentation-received) record=$(agent POST "/present-proof-2.0/records/$exchange/verify-presentation" <<<'{}') ;;
       done) ;;
       abandoned) reason=$(jq -r '.error_msg // "no reason given"' <<<"$record") ;;
-      *) reason="no answer from the project agent (exchange $state)" ;;
+      *) reason="no answer from the repository agent (exchange $state)" ;;
     esac
     case $state in
       presentation-received | done) break ;;
     esac
     agent DELETE "/present-proof-2.0/records/$exchange" >/dev/null
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      fail "no $type for this run from the project agent: $reason"
+      fail "no $type for this run from the repository agent: $reason"
     fi
     if [ $announced = 0 ] || [ $((announced % 10)) = 0 ]; then echo "waiting for $type: $reason" >&2; fi
     announced=$((announced + 1))
@@ -264,7 +276,7 @@ receive() {
   done
 
   jq . <<<"$record" >"$WORK/record.json"
-  errors=$(jq -r --argjson run "$RUN" --arg org "$ORG" --arg project "$PROJECT_DID" --arg sha "$GITHUB_SHA" \
+  errors=$(jq -r --argjson run "$RUN" --arg org "$ORG" --arg repository "$REPOSITORY_DID" --arg sha "$GITHUB_SHA" \
     --arg digest "$digest" --argjson expected "$expected" \
     "$JQ_RULES presentation_errors(\$expected)" "$WORK/record.json")
   [ -z "$errors" ] || fail "rejected the presentation of exchange $exchange:
@@ -290,8 +302,8 @@ cmd_predecessor() {
   ORG=$(organization)
   RUN=$(pipeline_run)
   open_agent
-  project_connection
-  echo "requesting the $type of $(jq -r .id <<<"$RUN") from the project agent $PROJECT_DID"
+  repository_connection
+  echo "requesting the $type of $(jq -r .id <<<"$RUN") from the repository agent $REPOSITORY_DID"
   line=$(receive "$type" "[\"$type\"]" "$digest" $(($(date +%s) + timeout)))
   jq '.[0]' <<<"$line" >"$out"
   echo "::group::$type $(jq -r .id "$out") (verified)"
@@ -305,11 +317,11 @@ cmd_chain() {
   ORG=$(organization)
   RUN=$(pipeline_run)
   open_agent
-  project_connection
-  echo "requesting the chain of $(jq -r .id <<<"$RUN") from the project agent $PROJECT_DID, once the image is approved"
+  repository_connection
+  echo "requesting the Chain of Provenance of $(jq -r .id <<<"$RUN") from the repository agent $REPOSITORY_DID, once the image is approved"
   line=$(receive ProvenanceCredential "$(jq -cn "$JQ_RULES chain_types")" "" $(($(date +%s) + AWAIT_TIMEOUT)))
   printf '%s\n' "$line" >"$out"
-  echo "::group::the chain (verified)"
+  echo "::group::the Chain of Provenance (verified)"
   cat "$out"
   echo "::endgroup::"
   jq -r '.[] | "verified \(.type[-1]) \(.id)"' "$out"
@@ -339,7 +351,7 @@ cmd_issue() {
 $errors"
 
   open_agent
-  project_connection
+  repository_connection
   issuer=$(own_did)
   id="urn:uuid:$(new_uuid)"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -373,7 +385,7 @@ $errors"
     filter: {ld_proof: {credential: $credential, options: {proofType: "Ed25519Signature2018"}}}
   }')
   EXCHANGE=$(agent POST /issue-credential-2.0/send-offer <<<"$body" | jq -r .cred_ex_id)
-  echo "offered $type $id to the project agent $PROJECT_DID (exchange $EXCHANGE)"
+  echo "offered $type $id to the repository agent $REPOSITORY_DID (exchange $EXCHANGE)"
 
   local deadline=$(($(date +%s) + TIMEOUT))
   while :; do
@@ -382,14 +394,14 @@ $errors"
     state=$(jq -r .cred_ex_record.state <<<"$record")
     case $state in
       done) break ;;
-      abandoned) fail "the project agent rejected the $type: $(jq -r '.cred_ex_record.error_msg // "no reason given"' <<<"$record")" ;;
+      abandoned) fail "the repository agent rejected the $type: $(jq -r '.cred_ex_record.error_msg // "no reason given"' <<<"$record")" ;;
     esac
     [ "$(date +%s)" -lt "$deadline" ] \
-      || fail "no decision on the $type after ${TIMEOUT}s (exchange $state): is the project controller running?"
+      || fail "no decision on the $type after ${TIMEOUT}s (exchange $state): is the repository controller running?"
   done
   jq '.cred_ex_record.by_format.cred_issue.ld_proof' <<<"$record" >"$WORK/issued.json"
   [ -n "$out" ] && cp "$WORK/issued.json" "$out"
-  echo "::group::$type $id (signed and stored by the project agent)"
+  echo "::group::$type $id (signed and stored by the repository agent)"
   cat "$WORK/issued.json"
   echo "::endgroup::"
   echo "issued $type $id, digest $(credential_digest "$WORK/issued.json")"
