@@ -79,7 +79,7 @@ Authority of that credential's issuer.
 
 | Stage (runner label) | Job                                  | Verifies first                                  | Issues                                                        |
 |----------------------|--------------------------------------|-------------------------------------------------|---------------------------------------------------------------|
-| Outside the pipeline | `attestor source-committed`          | The run builds the maintainer's commit          | Source committed                                              |
+| Outside the pipeline | `maintainer-attestor`                | The run builds the maintainer's commit          | Source committed                                              |
 | `build`              | Verify Source                        | Source committed for this run and commit (waits up to 1 hour) |                                                 |
 | `build`              | Build Package (container)            |                                                 |                                                               |
 | `build`              | Attest Package                       | Source committed, jar and unit-test report digests | Package built: commit, SBOM, unit-test report and jar digests |
@@ -88,14 +88,15 @@ Authority of that credential's issuer.
 | `build`              | Build Image                          | Package published, its location, jar digest     | Image built                                                   |
 | `test`               | Test Image (placeholder)             | Image built, image digest                       | Image tested                                                  |
 | `publish`            | Publish Image                        | Image tested, image digest                      | Image published                                               |
-| Outside the pipeline | `attestor approve`                   | Image published                                 | Image approved                                                |
+| Outside the pipeline | `gatekeeper-attestor`                | Image published                                 | Image approved                                                |
 | `deploy`             | Deploy                               | Verifiable identity chain, once approved (waits up to 4 hours) | Image deployed (Production)                                   |
 
-People issue the two credentials outside the pipeline with `github.com/chain-of-trust-lab/attestor`, from the
-maintainer and gatekeeper agents. A push to `main` starts a run, and Verify Source waits for the Source committed
-credential. The maintainer then runs `attestor source-committed` with the run id and the pushed commit. Once Publish
-Image is done, the Gatekeeper runs `attestor approve` with the same run id while Deploy waits. The attestor's
-README has the commands.
+People issue the two credentials outside the pipeline: the Authorized Maintainer with
+`github.com/chain-of-trust-lab/maintainer-attestor` from the maintainer agent, and the Gatekeeper with
+`github.com/chain-of-trust-lab/gatekeeper-attestor` from the gatekeeper agent. A push to `main` starts a run, and
+Verify Source waits for the Source committed credential. The maintainer then runs maintainer-attestor with the run id
+and the pushed commit. Once Publish Image is done, the Gatekeeper runs gatekeeper-attestor with the same run id while
+Deploy waits. Each attestor's README has its command.
 
 These are not done yet:
 
