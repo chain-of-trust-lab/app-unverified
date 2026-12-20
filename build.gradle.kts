@@ -21,6 +21,7 @@ java {
 
 dependencyLocking {
     lockAllConfigurations()
+    lockMode = LockMode.STRICT
 }
 
 repositories {
