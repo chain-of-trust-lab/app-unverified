@@ -1,4 +1,4 @@
-package com.github.chainoftrustlab.restapi
+package com.github.chainoftrustlab.app
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.runApplication

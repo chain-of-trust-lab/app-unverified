@@ -1,4 +1,4 @@
-package com.github.chainoftrustlab.restapi
+package com.github.chainoftrustlab.app
 
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.SpringBootTest

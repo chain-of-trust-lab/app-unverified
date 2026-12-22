@@ -10,7 +10,7 @@ group = "com.github.chain-of-trust-lab"
 version = "0.0.1-" + providers.exec {
     commandLine("git", "rev-parse", "--short=12", "HEAD")
 }.standardOutput.asText.get().trim()
-description = "rest-api"
+description = "app-unverified"
 
 java {
     toolchain {
@@ -34,7 +34,6 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("tools.jackson.module:jackson-module-kotlin")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -56,11 +55,10 @@ tasks.cyclonedxDirectBom {
     includeConfigs = listOf("runtimeClasspath")
 }
 
-// the serial number and timestamp would change the package digest on every build
+fun dropSbomTimestamp(sbom: File) =
+    sbom.writeText(sbom.readText().replace(Regex("""\s*"timestamp"\s*:\s*"[^"]*",?"""), ""))
+
 tasks.cyclonedxBom {
     includeBomSerialNumber = false
-    doLast {
-        val sbom = jsonOutput.get().asFile
-        sbom.writeText(sbom.readText().replace(Regex("""\s*"timestamp"\s*:\s*"[^"]*",?"""), ""))
-    }
+    doLast { dropSbomTimestamp(jsonOutput.get().asFile) }
 }

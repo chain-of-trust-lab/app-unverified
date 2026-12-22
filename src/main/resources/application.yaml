@@ -1,6 +1,6 @@
 spring:
   application:
-    name: rest-api
+    name: app-unverified
 
 management:
   endpoints:
